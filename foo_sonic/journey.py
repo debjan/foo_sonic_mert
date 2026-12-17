@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import json
 import math
+from os.path import isfile
 from pathlib import Path
 import re
 import subprocess
@@ -218,14 +219,14 @@ def song_key(record, path):
     return (artist, title) if title else None
 
 
-def selected_songs(paths, inspect):
+def selected_songs(paths, inspect, allow_repeated_stops):
     songs = {}
     with ThreadPoolExecutor(max_workers=4) as workers:
         for path, record in zip(paths, workers.map(inspect, paths)):
             song = song_key(record, path)
             if song is None:
                 continue
-            if song in songs:
+            if not allow_repeated_stops and song in songs:
                 raise ValueError(
                     f"Choose one version of each song for the journey stops.\n{songs[song].name}\n{path.name}"
                 )
@@ -240,8 +241,9 @@ def choose_route(paths, start, finish, source, destination, layers, fallback, bo
     tags = {}
     with ThreadPoolExecutor(max_workers=4) as workers:
         endpoints = list(workers.map(inspect, (source, destination)))
-        if any(endpoint is None for endpoint in endpoints):
-            raise ValueError("The departure or arrival file is no longer accessible.")
+        for path, endpoint in zip((source, destination), endpoints):
+            if endpoint is None or not isfile(path):
+                raise ValueError(f"Could not access a source track:\n{path}")
         endpoint_artists = {compact_tag(record.get("artist", "")) for record in endpoints}
         for pools in (layers, fallback):
             active_pools = pools
@@ -274,7 +276,7 @@ def choose_route(paths, start, finish, source, destination, layers, fallback, bo
                 conflicts, artist_conflicts = set(), set()
                 for track_id in route:
                     record = tags[track_id]
-                    if record is None:
+                    if record is None or not isfile(paths[track_id]):
                         conflicts.add(track_id)
                         continue
                     if restrict_duration:
@@ -356,7 +358,7 @@ def find_journey(database: Path, source: Path, destination: Path, model: Path) -
 
 def plan_journey(database: Path, tracks: list[Path], gaps: list[int], model: Path, *,
                  require_full=True, on_segment=None, bounds=NO_DURATION_LIMIT, duration_file=None,
-                 auto_max=None, played=(), report=None) -> list[Path]:
+                 auto_max=None, played=(), report=None, allow_repeated_stops=False) -> list[Path]:
     if not gaps or len(tracks) != len(gaps) + 1:
         raise ValueError("A sonic journey needs at least two tracks and one count per pair.")
     if any(not 0 <= gap <= MAX_INTERMEDIATE_TRACKS for gap in gaps):
@@ -372,7 +374,7 @@ def plan_journey(database: Path, tracks: list[Path], gaps: list[int], model: Pat
     if minimum is not None and maximum is not None and minimum > maximum:
         raise ValueError("The minimum track duration must not exceed the maximum.")
     seeds = [Track.read(path.absolute()) for path in tracks]
-    if len({seed.key for seed in seeds}) != len(seeds):
+    if not allow_repeated_stops and len({seed.key for seed in seeds}) != len(seeds):
         raise ValueError("Select two or more different tracks for a sonic journey.")
     initial = [seed.path for seed in seeds]
     ffprobe = decoder_binary("ffprobe")
@@ -381,7 +383,7 @@ def plan_journey(database: Path, tracks: list[Path], gaps: list[int], model: Pat
     def inspect(path, probe_duration=False):
         return audio_tags(path, ffprobe, probe_duration)
 
-    reserved_songs = selected_songs(initial, inspect)
+    reserved_songs = selected_songs(dict.fromkeys(initial), inspect, allow_repeated_stops)
     if not any(gaps):
         return initial
 

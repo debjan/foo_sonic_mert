@@ -39,6 +39,21 @@ class JourneyTests(unittest.TestCase):
         missing.unlink()
         self.assertEqual(find_journey(self.database, start, finish, Path()), [start, stop, finish])
 
+    def test_plan_replaces_an_intermediate_that_disappears_after_tag_read(self):
+        files = self.indexed_tracks(5)
+        missing = files[2]
+
+        def read_tags(path, *_):
+            if path == missing:
+                path.unlink()
+            return {}
+
+        with patch("foo_sonic.journey.audio_tags", side_effect=read_tags):
+            route = plan_journey(self.database, [files[0], files[-1]], [1], Path())
+        self.assertFalse(missing.exists())
+        self.assertEqual(route[::2], [files[0], files[-1]])
+        self.assertIn(route[1], (files[1], files[3]))
+
     def test_invalid_selection_and_no_intermediate_track(self):
         start, finish = self.indexed_tracks(2)
         with self.assertRaisesRegex(ValueError, "different tracks"):
@@ -158,6 +173,26 @@ class JourneyTests(unittest.TestCase):
         manifest = self.database.with_name("manifest.txt")
         manifest.write_text("".join(f"0\t{track}\n" for track in playlist_order), encoding="utf-8")
         self.assertEqual(journey_plan(self.database, manifest, Path()), playlist_order)
+
+    def test_playlist_keeps_repeated_source_entries_and_excludes_their_versions(self):
+        files = self.indexed_tracks(13)
+        source = [files[0], files[6], files[0], files[12]]
+        versions = {
+            files[0]: {"artist": "The Stooges", "title": "Loose"},
+            files[3]: {"artist": "The Stooges", "title": "Loose (Take 4)"},
+            files[12]: {"artist": "The Stooges", "title": "Loose (Live)"},
+        }
+        manifest = self.database.with_name("playlist-plan.txt")
+        manifest.write_text("".join(f"{int(i < len(source) - 1)}\t{path}\n"
+                                    for i, path in enumerate(source)), encoding="utf-8")
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: versions.get(path, {})):
+            route = journey_plan(self.database, manifest, Path(), allow_repeated_stops=True)
+
+        self.assertEqual(route[::2], source)
+        self.assertEqual(len(route), 7)
+        intermediate = route[1::2]
+        self.assertEqual(len(set(intermediate)), len(intermediate))
+        self.assertTrue(set(intermediate).isdisjoint(set(source) | versions.keys()))
 
     def test_plan_bridge_skips_played_intermediates_and_recognized_versions(self):
         files = self.indexed_tracks(13)

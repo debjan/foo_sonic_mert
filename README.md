@@ -19,6 +19,10 @@ similar tracks, sonic journeys and DJ Stretch.
 4. Choose **Playback → Foo Sonic → DJ Stretch** during playback in **Default** or
    **Random** order. By default, it queues three intermediate tracks. Change
    the number or enable Auto in **Playback → Foo Sonic → Track counts…**.
+5. To generate a playlist from the active playlist, choose **Playback → Foo Sonic →
+   Create DJ Stretch playlist…**. Pick **Normal (playlist order)** or **Random**
+   and choose how many tracks to insert between each pair. The command creates
+   a separate playlist and keeps every entry from the source playlist.
 
 See the [English installation and user guide](docs/distribution.md) for the
 full menu paths, index maintenance and third-party notices.

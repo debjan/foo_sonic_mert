@@ -135,7 +135,8 @@ def report_search_progress(message):
 
 
 def journey_plan(database: Path, manifest: Path, model: Path, *,
-                 minimum=None, maximum=None, duration_file=None, auto_max=None, report=None) -> list[Path]:
+                 minimum=None, maximum=None, duration_file=None, auto_max=None, report=None,
+                 allow_repeated_stops=False) -> list[Path]:
     from .journey import plan_journey
 
     tracks, counts, played = [], [], []
@@ -158,7 +159,7 @@ def journey_plan(database: Path, manifest: Path, model: Path, *,
         database, tracks, counts[:-1], model,
         on_segment=lambda done: print("Journey segment", done, flush=True),
         bounds=(minimum, maximum), duration_file=duration_file, auto_max=auto_max, played=played,
-        report=report,
+        report=report, allow_repeated_stops=allow_repeated_stops,
     )
 
 
@@ -184,6 +185,7 @@ def main() -> None:
     parser.add_argument("--max-duration", type=int)
     parser.add_argument("--duration-metadata", type=Path)
     parser.add_argument("--auto-max", type=int)
+    parser.add_argument("--allow-repeated-stops", action="store_true")
     parser.add_argument("database", type=Path)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
@@ -191,6 +193,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.auto_max is not None and not args.journey_plan:
         parser.error("--auto-max requires --journey-plan")
+    if args.allow_repeated_stops and not args.journey_plan:
+        parser.error("--allow-repeated-stops requires --journey-plan")
     if args.workers is not None and not (args.index or args.retry_failed):
         parser.error("--workers requires --index or --retry-failed")
     if args.include_unindexed and not args.index_status:
@@ -225,7 +229,8 @@ def main() -> None:
                     if args.journey_plan:
                         tracks = journey_plan(args.database, args.input, model, minimum=args.min_duration,
                                               maximum=args.max_duration, duration_file=args.duration_metadata,
-                                              auto_max=args.auto_max, report=report)
+                                              auto_max=args.auto_max, report=report,
+                                              allow_repeated_stops=args.allow_repeated_stops)
                     elif args.journey:
                         from .journey import find_journey
 

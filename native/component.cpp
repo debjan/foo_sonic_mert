@@ -13,18 +13,21 @@
 #include <array>
 #include <cmath>
 #include <exception>
+#include <numeric>
 #include <ostream>
+#include <random>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
-DECLARE_COMPONENT_VERSION("Foo Sonic", "1.0.0", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
+DECLARE_COMPONENT_VERSION("Foo Sonic", "1.1.0", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
 VALIDATE_COMPONENT_FILENAME("foo_sonic.dll");
 
 namespace {
 
 constexpr GUID dj_stretch_group_id = {0x49da922d, 0x65e8, 0x48ff, {0xb2, 0x0e, 0xf8, 0x15, 0x4c, 0xad, 0x1d, 0x7d}};
 constexpr GUID dj_stretch_action_id = {0x5e9c4f30, 0xb013, 0x4da8, {0xbf, 0xd2, 0xa4, 0x98, 0x76, 0x12, 0xf0, 0xe1}};
+constexpr GUID stretch_playlist_action_id = {0x187d862c, 0xc356, 0x437f, {0xac, 0xbf, 0xc9, 0x8b, 0x16, 0xf6, 0xe6, 0xc5}};
 constexpr GUID dj_stretch_count_id = {0x03988b79, 0x062f, 0x4d61, {0x9c, 0x99, 0x71, 0x58, 0x6a, 0x25, 0x70, 0xb2}};
 constexpr GUID dj_stretch_auto_id = {0x09b1dc56, 0x9dc1, 0x4742, {0x94, 0x3a, 0x49, 0x41, 0xff, 0x94, 0x96, 0x8c}};
 constexpr GUID dj_stretch_auto_max_id = {0x344dabb7, 0x64f9, 0x4638, {0x9c, 0xe7, 0xd9, 0x11, 0x75, 0x88, 0x62, 0xd7}};
@@ -397,12 +400,25 @@ public:
                         status.set_item(label.c_str());
                     }
                 }, check_abort);
-            for (const auto& filename : results) {
+            if (!stops_.empty()) status.set_item("Checking the tracks before creating the playlist");
+            const bool stretch_playlist = settings_.allow_repeated_stops && !settings_.auto_max;
+            std::size_t next_stop = 0, stop = 0;
+            for (std::size_t position = 0; position < results.size(); ++position) {
                 abort.check();
+                const auto& filename = results[position];
+                const bool source_track = stretch_playlist && position == next_stop;
+                if (source_track) next_stop += 1 + stops_[stop++].tracks_after;
                 std::error_code error;
-                if (!std::filesystem::is_regular_file(sonic::utf8_path(filename), error)) {
+                if (!sonic::is_local_audio_file(sonic::utf8_path(filename), error)) {
+                    if (stretch_playlist && !source_track) {
+                        console::print("Foo Sonic DJ Stretch: Skipped unavailable intermediate track: ", filename.c_str());
+                        ++skipped_intermediates_;
+                        continue;
+                    }
                     if (!stops_.empty()) {
-                        throw std::runtime_error("A track became unavailable while creating the journey.");
+                        auto detail = "Could not access a track in the journey:\n" + filename;
+                        if (error) detail += "\nFile check error: " + std::to_string(error.value());
+                        throw std::runtime_error(detail);
                     }
                     continue;
                 }
@@ -443,6 +459,11 @@ public:
             if (stops_.empty()) {
                 const auto message = "Added " + std::to_string(handles_.get_count()) + " tracks to the result playlist.";
                 log_search(message.c_str());
+            }
+            if (skipped_intermediates_) {
+                const auto message = "Playlist created. Unavailable intermediate tracks skipped: " +
+                    std::to_string(skipped_intermediates_) + ". See View > Console for their paths.";
+                popup_message::g_show(message.c_str(), "Foo Sonic - DJ Stretch");
             }
         } catch (const std::exception& error) {
             if (stops_.empty()) log_search((std::string("Could not create the playlist. ") + error.what()).c_str());
@@ -491,6 +512,7 @@ private:
     search_index::ptr library_search_;
     metadb_handle_list library_items_;
     metadb_handle_list handles_;
+    std::size_t skipped_intermediates_ = 0;
     std::string error_;
 };
 
@@ -595,8 +617,9 @@ public:
                         pfc::string8 native;
                         std::error_code error;
                         if (!filesystem::g_get_native_path(track->get_path(), native) ||
-                            !std::filesystem::is_regular_file(sonic::utf8_path(native.c_str()), error)) {
-                            throw std::runtime_error("A track from the preview is no longer accessible. Preview the journey again.");
+                            !sonic::is_local_audio_file(sonic::utf8_path(native.c_str()), error)) {
+                            throw std::runtime_error(std::string("Could not access a track from the preview:\n") +
+                                track->get_path() + "\nPreview the journey again.");
                         }
                     }
                     create_result_playlist(name, preview);
@@ -978,19 +1001,130 @@ public:
 
 mainmenu_commands_factory_t<IndexWorkersCommand> index_workers_command;
 
+struct StretchPlaylistDialog {
+    const char* source_name;
+    unsigned tracks_per_transition = static_cast<unsigned>(dj_stretch_count.get());
+    bool random = false;
+    modal_dialog_scope modal;
+    fb2k::CCoreDarkModeHooks theme;
+    std::exception_ptr error;
+};
+
+INT_PTR CALLBACK stretch_playlist_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_INITDIALOG) {
+        auto* state = reinterpret_cast<StretchPlaylistDialog*>(lparam);
+        SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        try {
+            state->modal.initialize(window);
+            state->theme.AddDialogWithControls(window);
+            uSetDlgItemText(window, IDC_STRETCH_PLAYLIST_SOURCE, state->source_name);
+            for (const auto label : {L"Normal (playlist order)", L"Random"}) {
+                if (SendDlgItemMessageW(window, IDC_STRETCH_PLAYLIST_ORDER, CB_ADDSTRING, 0,
+                                        reinterpret_cast<LPARAM>(label)) < 0) {
+                    throw std::runtime_error("Could not populate the playlist order choices.");
+                }
+            }
+            SendDlgItemMessageW(window, IDC_STRETCH_PLAYLIST_ORDER, CB_SETCURSEL, 0, 0);
+            fill_track_counts(window, IDC_STRETCH_PLAYLIST_COUNT, 0, sonic::max_intermediate_tracks,
+                              state->tracks_per_transition);
+        } catch (...) {
+            state->error = std::current_exception();
+            EndDialog(window, IDCANCEL);
+        }
+        return TRUE;
+    }
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
+        EndDialog(window, IDCANCEL);
+        return TRUE;
+    }
+    if (message != WM_COMMAND || LOWORD(wparam) != IDOK) return FALSE;
+
+    const auto order = SendDlgItemMessageW(window, IDC_STRETCH_PLAYLIST_ORDER, CB_GETCURSEL, 0, 0);
+    const auto count = SendDlgItemMessageW(window, IDC_STRETCH_PLAYLIST_COUNT, CB_GETCURSEL, 0, 0);
+    if (order != CB_ERR && count != CB_ERR) {
+        auto* state = reinterpret_cast<StretchPlaylistDialog*>(GetWindowLongPtrW(window, DWLP_USER));
+        state->random = order == 1;
+        state->tracks_per_transition = static_cast<unsigned>(count);
+        EndDialog(window, IDOK);
+    }
+    return TRUE;
+}
+
+void create_stretch_playlist() {
+    if (task_active || !ModalDialogPrologue()) return;
+    const auto manager = playlist_manager::get();
+    const auto source = manager->get_active_playlist();
+    if (source >= manager->get_playlist_count() || manager->playlist_get_item_count(source) < 2) {
+        throw std::runtime_error("Select a source playlist containing at least two tracks.");
+    }
+    pfc::string8 source_name;
+    manager->playlist_get_name(source, source_name);
+    metadb_handle_list tracks;
+    manager->playlist_get_all_items(source, tracks);
+
+    StretchPlaylistDialog state{source_name.c_str()};
+    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_STRETCH_PLAYLIST),
+        core_api::get_main_window(), stretch_playlist_proc, reinterpret_cast<LPARAM>(&state));
+    if (state.error) std::rethrow_exception(state.error);
+    if (result == -1) throw std::runtime_error("Could not open the DJ Stretch playlist dialog.");
+    if (result != IDOK || task_active) return;
+
+    std::vector<t_size> order(tracks.get_count());
+    std::iota(order.begin(), order.end(), t_size{0});
+    if (state.random) {
+        std::mt19937 generator(std::random_device{}());
+        std::shuffle(order.begin(), order.end(), generator);
+    }
+    const auto name = std::string("DJ Stretch - ") + source_name.c_str();
+    if (state.tracks_per_transition == 0) {
+        metadb_handle_list ordered;
+        for (const auto index : order) ordered.add_item(tracks[index]);
+        create_result_playlist(name, ordered);
+        return;
+    }
+
+    std::vector<sonic::JourneyStop> stops;
+    stops.reserve(order.size());
+    pfc::string8 path;
+    for (const auto index : order) {
+        const auto& track = tracks[index];
+        if (track->get_subsong_index() != 0 || !filesystem::g_get_native_path(track->get_path(), path)) {
+            throw std::runtime_error("Track " + std::to_string(index + 1) +
+                                     " in the source playlist is not a supported local audio file.");
+        }
+        stops.push_back({sonic::utf8_path(path.c_str()), state.tracks_per_transition});
+    }
+    stops.back().tracks_after = 0;
+    auto config = configuration();
+    sonic::SearchRequest request{std::move(config.root), std::move(config.index)};
+    sonic::JourneyOptions settings;
+    settings.allow_repeated_stops = true;
+    auto callback = fb2k::service_new<PlaylistSearch>(std::move(request), name, std::move(stops), settings);
+    start_task(callback, threaded_process::flag_show_progress, "Foo Sonic - Creating a DJ Stretch playlist");
+}
+
 class StretchCommand : public mainmenu_commands {
-    enum Command { stretch, track_counts };
+    enum Command { stretch, track_counts, create_playlist };
 
 public:
     GUID get_parent() override { return dj_stretch_group_id; }
-    t_uint32 get_command_count() override { return 2; }
-    GUID get_command(t_uint32 index) override { return index == stretch ? dj_stretch_action_id : track_counts_action_id; }
+    t_uint32 get_command_count() override { return 3; }
+    GUID get_command(t_uint32 index) override {
+        if (index == stretch) return dj_stretch_action_id;
+        return index == track_counts ? track_counts_action_id : stretch_playlist_action_id;
+    }
     void get_name(t_uint32 index, pfc::string_base& out) override {
-        out = index == stretch ? "DJ Stretch" : "Track counts…";
+        if (index == stretch) out = "DJ Stretch";
+        else if (index == track_counts) out = "Track counts…";
+        else out = "Create DJ Stretch playlist…";
     }
     bool get_description(t_uint32 index, pfc::string_base& out) override {
-        out = index == stretch ? "Toggle sonic transitions in Default or Random playback order."
-            : "Choose the track count for similarity searches and the mode and limits for DJ Stretch.";
+        if (index == stretch) out = "Toggle sonic transitions in Default or Random playback order.";
+        else if (index == track_counts) {
+            out = "Choose the track count for similarity searches and the mode and limits for DJ Stretch.";
+        } else {
+            out = "Create a new playlist with sonic transitions between the tracks in the active playlist.";
+        }
         return true;
     }
     bool get_display(t_uint32 index, pfc::string_base& out, t_uint32& flags) override {
@@ -1002,6 +1136,10 @@ public:
         try {
             if (index == track_counts) {
                 edit_track_counts();
+                return;
+            }
+            if (index == create_playlist) {
+                create_stretch_playlist();
                 return;
             }
             sonic::SearchRequest request;

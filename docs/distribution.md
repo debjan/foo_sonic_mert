@@ -1,4 +1,4 @@
-# Foo Sonic 1.0.0 for Windows x64
+# Foo Sonic 1.1.0 for Windows x64
 
 ## Install and update
 
@@ -14,6 +14,16 @@ For an update, install the new package the same way. Foo Sonic reuses the existi
 index. If you keep the index in a custom location, check **Preferences →
 Advanced → Tools → Foo Sonic → SQLite index path**. The bundle ships with Python,
 FFmpeg, FFprobe and the audio model. Indexing and playlists work offline.
+
+## Create a DJ Stretch playlist
+
+Select the source playlist and choose **Playback → Foo Sonic → Create DJ Stretch
+playlist…**. Choose **Normal** to use the current playlist order or **Random** to
+shuffle the source tracks. Set the number of intermediate tracks per transition
+from 0 to 20. The results appear in a separate playlist.
+
+If an intermediate file becomes unavailable at the final check, Foo Sonic saves
+the other results and reports the skipped path in **View → Console**.
 
 ## Use DJ Stretch during playback
 
@@ -113,7 +123,7 @@ it for the next library update, selection update, or retry of failed files.
   `engine/ffmpeg/bin/` are the unmodified LGPL shared members of
   `ffmpeg-n8.1.3-41-ga8029b6528-win64-lgpl-shared-8.1.zip` from the
   [FFmpeg-Builds release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-26-12-56).
-  License texts are in `licenses/`. The companion `foo_sonic-1.0.0-ffmpeg-source.zip`
+  License texts are in `licenses/`. The companion `foo_sonic-1.1.0-ffmpeg-source.zip`
   provides [the upstream FFmpeg revision](https://github.com/FFmpeg/FFmpeg/tree/a8029b6528fecbcb5d99b331cfc76e6467b9bc77)
   and the [build recipes and patches](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/d05871a37b5fc80e00714c708edec35c7b9ebfb0).
   The recipes record the sources and build settings of the additional libraries

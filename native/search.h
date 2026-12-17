@@ -6,6 +6,7 @@
 #include <iosfwd>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace sonic {
@@ -47,6 +48,7 @@ struct JourneyOptions {
     DurationRange durations;
     std::optional<unsigned> auto_max;
     std::vector<PlayedIntermediate> played;
+    bool allow_repeated_stops = false;
 };
 
 struct IndexSummary {
@@ -105,6 +107,7 @@ using NativeDecode = std::function<void(const std::filesystem::path&)>;
 using SearchProgress = std::function<void(const std::string&)>;
 
 std::filesystem::path utf8_path(const std::string& path);
+bool is_local_audio_file(const std::filesystem::path& path, std::error_code& error);
 std::vector<std::string> find_neighbors(const SearchRequest& request,
                                         const std::function<void()>& guard,
                                         const SearchProgress& report = {},

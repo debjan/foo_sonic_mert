@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "data/native-build"
 CACHE = ROOT / "data/bundle-downloads"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PYTHON = "python-3.13.17-embed-amd64.zip"
 FFMPEG = "ffmpeg-n8.1.3-41-ga8029b6528-win64-lgpl-shared-8.1.zip"
 FFMPEG_RELEASE = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-26-12-56"

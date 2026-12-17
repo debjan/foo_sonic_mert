@@ -17,6 +17,17 @@ namespace fs = std::filesystem;
 namespace sonic {
 namespace {
 
+fs::path extended_windows_path(const fs::path& path) {
+    if (path.native().size() < MAX_PATH || !path.is_absolute() ||
+        path.native().starts_with(LR"(\\?\)") || path.native().starts_with(LR"(\\.\)")) {
+        return path;
+    }
+    // An extended path works even when the host executable has no longPathAware manifest.
+    const auto normal = path.lexically_normal().make_preferred().native();
+    if (normal.starts_with(LR"(\\)")) return fs::path(LR"(\\?\UNC\)" + normal.substr(2));
+    return fs::path(LR"(\\?\)" + normal);
+}
+
 class Handle {
 public:
     explicit Handle(HANDLE value) : value_(value) {}
@@ -236,6 +247,10 @@ fs::path utf8_path(const std::string& path) {
     return fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.data()), path.size()));
 }
 
+bool is_local_audio_file(const fs::path& path, std::error_code& error) {
+    return fs::is_regular_file(extended_windows_path(path), error);
+}
+
 std::vector<std::string> find_neighbors(const SearchRequest& request,
                                         const std::function<void()>& guard,
                                         const SearchProgress& report,
@@ -244,7 +259,8 @@ std::vector<std::string> find_neighbors(const SearchRequest& request,
         throw std::runtime_error("The number of similar tracks must be between 1 and 100.");
     }
     const auto python = backend_python(request.root, request.database);
-    if (!request.seed.is_absolute() || !fs::is_regular_file(request.seed)) {
+    std::error_code file_error;
+    if (!request.seed.is_absolute() || !is_local_audio_file(request.seed, file_error)) {
         throw std::runtime_error("The selected track is not an accessible file.");
     }
     BackendFiles files(L"neighbors.m3u8");
@@ -296,11 +312,13 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
             throw std::runtime_error("Invalid number of tracks between journey stops.");
         }
         const auto path = stop.path.u8string();
+        const auto* filename = reinterpret_cast<const char*>(path.c_str());
+        std::error_code error;
         if (path.find_first_of(u8"\t\n\r") != std::u8string::npos ||
-            !stop.path.is_absolute() || !fs::is_regular_file(stop.path)) {
-            throw std::runtime_error("All selected tracks must be accessible audio files.");
+            !stop.path.is_absolute() || !is_local_audio_file(stop.path, error)) {
+            throw std::runtime_error(std::string("Could not access a source track:\n") + filename);
         }
-        manifest << stop.tracks_after << '\t' << reinterpret_cast<const char*>(path.c_str()) << '\n';
+        manifest << stop.tracks_after << '\t' << filename << '\n';
         if (i + 1 < stops.size()) expected += settings.auto_max.value_or(stop.tracks_after);
     }
     for (const auto& track : settings.played) {
@@ -317,6 +335,7 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
 
     std::vector<std::wstring> options{L"--journey-plan"};
     if (report) options.emplace_back(L"--report-search");
+    if (settings.allow_repeated_stops) options.emplace_back(L"--allow-repeated-stops");
     if (settings.auto_max) {
         options.emplace_back(L"--auto-max");
         options.push_back(std::to_wstring(*settings.auto_max));
@@ -362,16 +381,23 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
     if (result.size() < stops.size() || (!settings.auto_max && result.size() != expected)) {
         throw std::runtime_error("The backend returned an incomplete sonic journey.");
     }
+    const auto matches_stop = [&](std::size_t position, const fs::path& stop) {
+        if (position >= result.size()) return false;
+        const auto path = utf8_path(result[position]);
+        if (path == stop) return true;
+        std::error_code error;
+        return fs::equivalent(extended_windows_path(path), extended_windows_path(stop), error);
+    };
     std::size_t position = 0;
     for (std::size_t i = 0; i < stops.size(); ++i) {
         guard();
-        if (position >= result.size() || !fs::equivalent(utf8_path(result[position]), stops[i].path)) {
+        if (!matches_stop(position, stops[i].path)) {
             throw std::runtime_error("The backend changed the order of the selected tracks.");
         }
         ++position;
         if (settings.auto_max && i + 1 < stops.size()) {
             for (unsigned skipped = 0; skipped < *settings.auto_max && position < result.size() &&
-                 !fs::equivalent(utf8_path(result[position]), stops[i + 1].path); ++skipped) {
+                 !matches_stop(position, stops[i + 1].path); ++skipped) {
                 ++position;
             }
         } else {

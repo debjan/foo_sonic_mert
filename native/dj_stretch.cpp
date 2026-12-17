@@ -121,8 +121,8 @@ public:
             for (auto track = route.begin() + 1; track != route.end() - 1; ++track) {
                 guard();
                 std::error_code error;
-                if (!std::filesystem::is_regular_file(utf8_path(*track), error)) {
-                    throw std::runtime_error("An intermediate track became unavailable.");
+                if (!is_local_audio_file(utf8_path(*track), error)) {
+                    throw std::runtime_error("Could not access an intermediate track: " + *track);
                 }
                 pfc::string8 normalized;
                 filesystem::g_get_canonical_path(track->c_str(), normalized);
