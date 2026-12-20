@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <objbase.h>
 
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -49,16 +50,16 @@ public:
         GUID id{};
         wchar_t suffix[40]{};
         if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, 40)) {
-            throw std::runtime_error("Could not reserve a temporary Foo Sonic directory.");
+            throw std::runtime_error("Could not reserve a temporary Foo Sonic MERT directory.");
         }
-        const auto directory = fs::temp_directory_path() / (std::wstring(L"foo_sonic-") + suffix);
+        const auto directory = fs::temp_directory_path() / (std::wstring(L"foo_sonic_mert-") + suffix);
         manifest = directory / L"library.txt";
         durations = directory / L"durations.txt";
         decode = directory / L"native-decode";
         output = directory / output_name;
         log = directory / L"backend.log";
         if (!fs::create_directory(directory)) {
-            throw std::runtime_error("Could not create a temporary Foo Sonic directory.");
+            throw std::runtime_error("Could not create a temporary Foo Sonic MERT directory.");
         }
     }
 
@@ -107,6 +108,17 @@ void report_search_progress(const std::string& line, const SearchProgress& repor
     if (report && line.starts_with(prefix)) report(line.substr(prefix.size()));
 }
 
+void report_analysis_device(const std::string& line, const DeviceReport& report) {
+    constexpr std::string_view prefix = "Analysis device ";
+    if (report && line.starts_with(prefix)) report(line.substr(prefix.size()));
+}
+
+void append_device_option(std::vector<std::wstring>& options, const std::wstring& device) {
+    if (device.empty()) return;
+    options.emplace_back(L"--device");
+    options.push_back(device);
+}
+
 std::wstring quote_argument(const std::wstring& value) {
     std::wstring quoted = L"\"";
     size_t backslashes = 0;
@@ -129,7 +141,7 @@ void run_backend(const fs::path& python, const fs::path& root, const fs::path& d
                  const std::function<void()>& guard,
                  const std::vector<std::wstring>& options = {}, const NativeDecode& decode = {}) {
     guard();
-    std::wstring command = quote_argument(python.native()) + L" -X utf8 -m foo_sonic.foobar_bridge";
+    std::wstring command = quote_argument(python.native()) + L" -X utf8 -m foo_sonic_mert.foobar_bridge";
     for (const auto& option : options) command += L" " + quote_argument(option);
     if (decode) {
         fs::create_directory(files.decode);
@@ -153,7 +165,7 @@ void run_backend(const fs::path& python, const fs::path& root, const fs::path& d
     if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS,
                         nullptr, root.c_str(), &startup, &process)) {
-        fail_windows("Could not start the foo_sonic backend");
+        fail_windows("Could not start the foo_sonic_mert backend");
     }
     Handle child(process.hProcess);
     Handle thread(process.hThread);
@@ -162,7 +174,7 @@ void run_backend(const fs::path& python, const fs::path& root, const fs::path& d
         TerminateProcess(child.get(), 1);
         WaitForSingleObject(child.get(), 5000);
         throw std::system_error(static_cast<int>(error), std::system_category(),
-                                "Could not supervise the foo_sonic backend");
+                                "Could not supervise the foo_sonic_mert backend");
     }
     DWORD exit_code = 0;
     try {
@@ -218,16 +230,16 @@ std::vector<std::string> read_playlist(const fs::path& file, std::size_t max_ite
 
 fs::path backend_python(const fs::path& root, const fs::path& database, bool create_index = false) {
     if (!root.is_absolute()) {
-        throw std::runtime_error("Set the path to the foo_sonic folder in Preferences > Advanced > Tools > Foo Sonic.");
+        throw std::runtime_error("Set the path to the foo_sonic_mert folder in Preferences > Advanced > Tools > Foo Sonic MERT.");
     }
     auto python = root / L"python" / L"pythonw.exe";
     if (!fs::is_regular_file(python)) python = root / L".venv" / L"Scripts" / L"pythonw.exe";
     if (!fs::is_regular_file(python)) {
-        throw std::runtime_error("Python is missing from the foo_sonic folder. Run setup.ps1 there first.");
+        throw std::runtime_error("Python is missing from the foo_sonic_mert folder. Run setup.ps1 there first.");
     }
     if (!database.is_absolute() || (!create_index && !fs::is_regular_file(database))) {
-        throw std::runtime_error("Run Library > Foo Sonic > Index new or changed tracks, "
-            "or set the path to an existing SQLite index in Preferences > Advanced > Tools > Foo Sonic.");
+        throw std::runtime_error("Run Library > Foo Sonic MERT > Index new or changed tracks, "
+            "or set the path to an existing SQLite index in Preferences > Advanced > Tools > Foo Sonic MERT.");
     }
     return python;
 }
@@ -265,6 +277,7 @@ std::vector<std::string> find_neighbors(const SearchRequest& request,
     }
     BackendFiles files(L"neighbors.m3u8");
     std::vector<std::wstring> options;
+    append_device_option(options, request.device);
     if (request.discovery) options.emplace_back(L"--discover");
     if (report) options.emplace_back(L"--report-search");
     if (write_candidates) {
@@ -302,6 +315,10 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
     if (settings.auto_max && *settings.auto_max > max_intermediate_tracks) {
         throw std::runtime_error("Invalid Auto maximum.");
     }
+    if (!std::isfinite(settings.boundary_weight) || settings.boundary_weight < 0.0 ||
+        settings.boundary_weight > 1.0) {
+        throw std::runtime_error("Boundary weight must be between 0 and 1.");
+    }
     BackendFiles files(L"journey.m3u8");
     std::ofstream manifest(files.manifest, std::ios::binary);
     std::size_t expected = stops.size();
@@ -334,8 +351,18 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
     if (!manifest) throw std::runtime_error("Could not save the sonic journey plan.");
 
     std::vector<std::wstring> options{L"--journey-plan"};
+    append_device_option(options, settings.device);
     if (report) options.emplace_back(L"--report-search");
     if (settings.allow_repeated_stops) options.emplace_back(L"--allow-repeated-stops");
+    if (!settings.use_boundaries) {
+        options.emplace_back(L"--no-boundaries");
+    } else if (settings.boundary_weight != default_boundary_weight) {
+        std::wostringstream weight;
+        weight.imbue(std::locale::classic());
+        weight << std::setprecision(std::numeric_limits<double>::max_digits10) << settings.boundary_weight;
+        options.emplace_back(L"--boundary-weight");
+        options.push_back(weight.str());
+    }
     if (settings.auto_max) {
         options.emplace_back(L"--auto-max");
         options.push_back(std::to_wstring(*settings.auto_max));
@@ -413,7 +440,9 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
 
 IndexSummary index_library(const fs::path& root, const fs::path& database, unsigned workers,
                            const WriteLibraryPaths& write_paths, const IndexProgress& progress,
-                           const std::function<void()>& guard, bool create_index, const NativeDecode& decode) {
+                           const std::function<void()>& guard, bool create_index, const NativeDecode& decode,
+                           const std::wstring& device, const DeviceReport& device_report,
+                           bool calculate_boundaries) {
     const auto python = backend_python(root, database, create_index);
     BackendFiles files(L"summary.txt");
     const auto submitted = write_manifest(files.manifest, write_paths);
@@ -422,23 +451,28 @@ IndexSummary index_library(const fs::path& root, const fs::path& database, unsig
     BackendLog log(files.log);
     progress(0, submitted, 0);
     std::vector<std::wstring> options{L"--index"};
+    append_device_option(options, device);
     if (create_index && !fs::exists(database)) options.emplace_back(L"--create-index");
+    if (calculate_boundaries) options.emplace_back(L"--boundaries");
     if (workers != default_index_workers) {
         options.emplace_back(L"--workers");
         options.push_back(std::to_wstring(workers));
     }
+    const auto update = [&](const std::string& line) {
+        report_analysis_device(line, device_report);
+        std::istringstream record(line);
+        std::size_t examined, indexed, failed;
+        std::string examined_label, indexed_label, failed_label;
+        if (record >> examined >> examined_label >> indexed >> indexed_label >> failed >> failed_label &&
+            examined_label == "examined," && indexed_label == "indexed," && failed_label == "failed") {
+            progress(examined, submitted, indexed);
+        }
+    };
     run_backend(python, root, database, files.manifest, files, "Indexing", [&] {
         guard();
-        log.poll([&](const std::string& line) {
-            std::istringstream record(line);
-            std::size_t examined, indexed, failed;
-            std::string examined_label, indexed_label, failed_label;
-            if (record >> examined >> examined_label >> indexed >> indexed_label >> failed >> failed_label &&
-                examined_label == "examined," && indexed_label == "indexed," && failed_label == "failed") {
-                progress(examined, submitted, indexed);
-            }
-        });
+        log.poll(update);
     }, options, decode);
+    log.poll(update, true);
 
     IndexSummary result;
     std::ifstream summary(files.output);
@@ -466,9 +500,12 @@ IndexStatus read_index_status(const fs::path& root, const fs::path& database,
     IndexStatus result;
     std::size_t shown;
     if (!(summary >> result.exists >> result.indexed >> result.failed >> result.library_indexed >>
-          result.library_failed >> result.pending >> result.unsupported >> shown >> result.silent >> result.library_silent) ||
+          result.library_failed >> result.pending >> result.unsupported >> shown >> result.silent >>
+          result.library_silent >> result.boundaries >> result.boundaries_missing) ||
         result.library_indexed > result.indexed || result.library_failed > result.failed ||
         result.library_silent > result.silent ||
+        result.boundaries > result.indexed ||
+        result.boundaries + result.boundaries_missing != result.indexed ||
         result.library_indexed + result.library_failed + result.pending + result.unsupported + result.library_silent > submitted ||
         shown > result.failed || shown > 500) {
         throw std::runtime_error("The backend returned an invalid index status.");
@@ -504,27 +541,32 @@ IndexStatus read_index_status(const fs::path& root, const fs::path& database,
 
 RetrySummary retry_index_errors(const fs::path& root, const fs::path& database, unsigned workers,
                                 const IndexProgress& progress, const std::function<void()>& guard,
-                                const NativeDecode& decode) {
+                                const NativeDecode& decode, const std::wstring& device,
+                                const DeviceReport& device_report) {
     const auto python = backend_python(root, database);
     BackendFiles files(L"retry-errors.txt");
     BackendLog log(files.log);
     constexpr std::string_view prefix = "Retry progress ";
     std::vector<std::wstring> options{L"--retry-failed"};
+    append_device_option(options, device);
     if (workers != default_index_workers) {
         options.emplace_back(L"--workers");
         options.push_back(std::to_wstring(workers));
     }
+    const auto update = [&](const std::string& line) {
+        report_analysis_device(line, device_report);
+        if (!line.starts_with(prefix)) return;
+        std::istringstream record(line.substr(prefix.size()));
+        std::size_t total, examined, recovered;
+        if (record >> total >> examined >> recovered && recovered <= examined && examined <= total) {
+            progress(examined, total, recovered);
+        }
+    };
     run_backend(python, root, database, files.manifest, files, "Retry failed files", [&] {
         guard();
-        log.poll([&](const std::string& line) {
-            if (!line.starts_with(prefix)) return;
-            std::istringstream record(line.substr(prefix.size()));
-            std::size_t total, examined, recovered;
-            if (record >> total >> examined >> recovered && recovered <= examined && examined <= total) {
-                progress(examined, total, recovered);
-            }
-        });
+        log.poll(update);
     }, options, decode);
+    log.poll(update, true);
 
     RetrySummary result;
     std::ifstream summary(files.output);
@@ -533,6 +575,45 @@ RetrySummary retry_index_errors(const fs::path& root, const fs::path& database, 
         throw std::runtime_error("The backend returned an invalid retry summary.");
     }
     progress(result.total, result.total, result.recovered);
+    return result;
+}
+
+BackfillSummary backfill_index_boundaries(const fs::path& root, const fs::path& database, unsigned workers,
+                                          const IndexProgress& progress, const std::function<void()>& guard,
+                                          const NativeDecode& decode, const std::wstring& device,
+                                          const DeviceReport& device_report) {
+    const auto python = backend_python(root, database);
+    BackendFiles files(L"backfill-boundaries.txt");
+    BackendLog log(files.log);
+    constexpr std::string_view prefix = "Backfill progress ";
+    std::vector<std::wstring> options{L"--backfill-boundaries"};
+    append_device_option(options, device);
+    if (workers != default_index_workers) {
+        options.emplace_back(L"--workers");
+        options.push_back(std::to_wstring(workers));
+    }
+    const auto update = [&](const std::string& line) {
+        report_analysis_device(line, device_report);
+        if (!line.starts_with(prefix)) return;
+        std::istringstream record(line.substr(prefix.size()));
+        std::size_t examined, total, saved;
+        if (record >> examined >> total >> saved && saved <= examined && examined <= total) {
+            progress(examined, total, saved);
+        }
+    };
+    run_backend(python, root, database, files.manifest, files, "Backfilling journey boundaries", [&] {
+        guard();
+        log.poll(update);
+    }, options, decode);
+    log.poll(update, true);
+
+    BackfillSummary result;
+    std::ifstream summary(files.output);
+    if (!(summary >> result.total >> result.backfilled >> result.failed) ||
+        result.backfilled + result.failed != result.total) {
+        throw std::runtime_error("The backend returned an invalid boundary backfill summary.");
+    }
+    progress(result.total, result.total, result.backfilled);
     return result;
 }
 

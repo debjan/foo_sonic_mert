@@ -28,6 +28,8 @@ struct DialogState {
 
 constexpr auto duration_hint = L"Leave either field blank for no limit.";
 constexpr auto preview_hint = L"Calculate the playback order before creating the playlist.";
+constexpr auto boundary_hint = L"Default 0.2.";
+constexpr auto boundary_error = L"Enter 0 to 1.";
 
 struct SavedDurationRange {
     // Zero represents a blank field. Other values are seconds plus one.
@@ -35,8 +37,12 @@ struct SavedDurationRange {
     std::uint64_t maximum;
 };
 
-constexpr GUID duration_settings_id = {0xc40b9694, 0xbddb, 0x43cc, {0x9e, 0xc4, 0x71, 0x72, 0x4b, 0xe2, 0x02, 0x04}};
+constexpr GUID duration_settings_id = {0xa09c6dfa, 0x949a, 0x45ab, {0xb6, 0xde, 0xf6, 0xc9, 0x94, 0xbd, 0x1e, 0x1c}};
+constexpr GUID boundary_enabled_settings_id = {0x2c1a9967, 0xeba8, 0x40f5, {0x86, 0xbd, 0xde, 0xe1, 0x6d, 0x27, 0x69, 0xa0}};
+constexpr GUID boundary_weight_settings_id = {0x4feab5e4, 0x5d5d, 0x462b, {0xb9, 0x92, 0x19, 0x53, 0x84, 0x6a, 0x4f, 0xc7}};
 cfg_var_modern::cfg_struct_t<SavedDurationRange> last_duration_range(duration_settings_id);
+cfg_var_modern::cfg_int last_boundary_enabled(boundary_enabled_settings_id, 1);
+cfg_var_modern::cfg_int last_boundary_weight(boundary_weight_settings_id, 2000);
 
 std::optional<unsigned> restore_bound(std::uint64_t value) {
     if (value == 0 || value - 1 > (std::numeric_limits<unsigned>::max)()) return std::nullopt;
@@ -51,6 +57,47 @@ std::wstring duration_text(std::optional<unsigned> value) {
     if (!value) return {};
     const auto seconds = *value % 60;
     return std::to_wstring(*value / 60) + (seconds < 10 ? L":0" : L":") + std::to_wstring(seconds);
+}
+
+std::wstring weight_text(double value) {
+    auto units = static_cast<unsigned>(value * 10000.0 + 0.5);
+    if (units > 10000) units = 10000;
+    auto fraction = std::to_wstring(10000 + units % 10000).substr(1);
+    while (fraction.size() > 2 && fraction.back() == L'0') fraction.pop_back();
+    return std::to_wstring(units / 10000) + L"." + fraction;
+}
+
+bool read_weight(HWND window, double& result) {
+    wchar_t buffer[32]{};
+    const auto control = GetDlgItem(window, IDC_JOURNEY_BOUNDARY_WEIGHT);
+    if (GetWindowTextLengthW(control) >= static_cast<int>(std::size(buffer))) return false;
+    GetWindowTextW(control, buffer, static_cast<int>(std::size(buffer)));
+    std::wstring_view text(buffer);
+    const auto first = text.find_first_not_of(L" \t");
+    if (first == std::wstring_view::npos) return false;
+    text = text.substr(first, text.find_last_not_of(L" \t") - first + 1);
+    double value = 0.0;
+    double scale = 0.1;
+    bool digits = false;
+    bool dot = false;
+    for (const auto ch : text) {
+        if (ch == L'.' && !dot) {
+            dot = true;
+            continue;
+        }
+        if (ch < L'0' || ch > L'9') return false;
+        digits = true;
+        const auto digit = static_cast<unsigned>(ch - L'0');
+        if (!dot) {
+            value = value * 10.0 + digit;
+        } else {
+            value += digit * scale;
+            scale *= 0.1;
+        }
+    }
+    if (!digits || value > 1.0 + 1e-9) return false;
+    result = value > 1.0 ? 1.0 : value;
+    return true;
 }
 
 bool read_duration(HWND window, int control, std::optional<unsigned>& result) {
@@ -114,6 +161,22 @@ bool read_durations(HWND window, DurationRange& durations) {
     return true;
 }
 
+bool read_boundaries(HWND window, JourneyOptions& settings) {
+    const bool enabled = IsDlgButtonChecked(window, IDC_JOURNEY_BOUNDARIES) == BST_CHECKED;
+    double weight = settings.boundary_weight;
+    const bool valid = read_weight(window, weight);
+    if (enabled && !valid) {
+        SetDlgItemTextW(window, IDC_JOURNEY_BOUNDARY_HELP, boundary_error);
+        const auto edit = GetDlgItem(window, IDC_JOURNEY_BOUNDARY_WEIGHT);
+        SetFocus(edit);
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        return false;
+    }
+    if (valid) settings.boundary_weight = weight;
+    settings.use_boundaries = enabled;
+    return true;
+}
+
 void update_row(HWND list, const DialogState& state, int row) {
     const auto& entries = state.entries;
     const auto& entry = entries[row];
@@ -144,6 +207,8 @@ void update_controls(HWND window, const DialogState& state, int row) {
     EnableWindow(GetDlgItem(window, IDC_JOURNEY_COUNT), has_gap && !state.settings.auto_max);
     EnableWindow(GetDlgItem(window, IDC_JOURNEY_APPLY_ALL), has_gap && !state.settings.auto_max);
     EnableWindow(GetDlgItem(window, IDC_JOURNEY_AUTO_MAX), state.settings.auto_max.has_value());
+    EnableWindow(GetDlgItem(window, IDC_JOURNEY_BOUNDARY_WEIGHT),
+                 IsDlgButtonChecked(window, IDC_JOURNEY_BOUNDARIES) == BST_CHECKED);
     SendDlgItemMessageW(window, IDC_JOURNEY_COUNT, CB_SETCURSEL,
         has_gap ? static_cast<WPARAM>(entries[row].stop.tracks_after) : static_cast<WPARAM>(-1), 0);
 }
@@ -157,6 +222,7 @@ void clear_preview(HWND window, DialogState& state) {
 
 void show_preview(HWND window, DialogState& state) {
     if (!read_durations(window, state.settings.durations)) return;
+    if (!read_boundaries(window, state.settings)) return;
     if (state.preview_tracks.get_count() == 0 &&
         !state.preview(window, state.settings, state.preview_tracks)) return;
     const auto count = state.preview_tracks.get_count();
@@ -211,6 +277,9 @@ void initialize(HWND window, DialogState& state) {
     SendDlgItemMessageW(window, IDC_JOURNEY_AUTO_MAX, CB_SETCURSEL, default_intermediate_tracks, 0);
     SetDlgItemTextW(window, IDC_JOURNEY_MIN_DURATION, duration_text(state.settings.durations.minimum).c_str());
     SetDlgItemTextW(window, IDC_JOURNEY_MAX_DURATION, duration_text(state.settings.durations.maximum).c_str());
+    CheckDlgButton(window, IDC_JOURNEY_BOUNDARIES, state.settings.use_boundaries ? BST_CHECKED : BST_UNCHECKED);
+    SetDlgItemTextW(window, IDC_JOURNEY_BOUNDARY_WEIGHT, weight_text(state.settings.boundary_weight).c_str());
+    SetDlgItemTextW(window, IDC_JOURNEY_BOUNDARY_HELP, boundary_hint);
     for (int row = 0; row < state.entries.size(); ++row) {
         wchar_t empty[] = L"";
         LVITEMW item{};
@@ -256,6 +325,17 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             SetDlgItemTextW(window, IDC_JOURNEY_DURATION_HELP, duration_hint);
             return TRUE;
         }
+        if (command == IDC_JOURNEY_BOUNDARY_WEIGHT && HIWORD(wparam) == EN_CHANGE) {
+            clear_preview(window, *state);
+            SetDlgItemTextW(window, IDC_JOURNEY_BOUNDARY_HELP, boundary_hint);
+            return TRUE;
+        }
+        if (command == IDC_JOURNEY_BOUNDARIES && HIWORD(wparam) == BN_CLICKED) {
+            clear_preview(window, *state);
+            update_controls(window, *state, row);
+            SetDlgItemTextW(window, IDC_JOURNEY_BOUNDARY_HELP, boundary_hint);
+            return TRUE;
+        }
         if (command == IDC_JOURNEY_PREVIEW) {
             show_preview(window, *state);
             return TRUE;
@@ -272,7 +352,8 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             update_controls(window, *state, row);
             return TRUE;
         }
-        if (command == IDOK && !read_durations(window, state->settings.durations)) return TRUE;
+        if (command == IDOK && (!read_durations(window, state->settings.durations) ||
+                                !read_boundaries(window, state->settings))) return TRUE;
         if (command == IDOK || command == IDCANCEL) {
             EndDialog(window, command);
             return TRUE;
@@ -329,7 +410,11 @@ bool edit_journey(std::vector<JourneyEntry>& entries, JourneyOptions& settings,
     const auto saved = last_duration_range.get();
     DurationRange selection{restore_bound(saved.minimum), restore_bound(saved.maximum)};
     if (selection.minimum && selection.maximum && *selection.minimum > *selection.maximum) selection = {};
-    settings = {selection, std::nullopt};
+    settings.durations = selection;
+    settings.auto_max.reset();
+    const auto stored_weight = last_boundary_weight.get();
+    settings.use_boundaries = last_boundary_enabled.get() != 0;
+    settings.boundary_weight = (stored_weight < 0 ? 0 : stored_weight > 10000 ? 10000 : stored_weight) / 10000.0;
     DialogState state{entries, settings, preview_tracks, preview};
     const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_JOURNEY),
         core_api::get_main_window(), dialog_proc, reinterpret_cast<LPARAM>(&state));
@@ -337,6 +422,8 @@ bool edit_journey(std::vector<JourneyEntry>& entries, JourneyOptions& settings,
     if (result == -1) throw std::runtime_error("Could not open the sonic journey dialog.");
     if (result != IDOK) return false;
     last_duration_range.set({save_bound(settings.durations.minimum), save_bound(settings.durations.maximum)});
+    last_boundary_enabled.set(settings.use_boundaries ? 1 : 0);
+    last_boundary_weight.set(static_cast<int>(settings.boundary_weight * 10000.0 + 0.5));
     return true;
 }
 

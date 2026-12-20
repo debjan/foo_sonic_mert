@@ -9,11 +9,21 @@ import traceback
 
 
 DEFAULT_INDEX_WORKERS = 4
+PROVIDER_LABELS = {
+    "CUDAExecutionProvider": "CUDA",
+    "CPUExecutionProvider": "CPU",
+}
+
+
+def report_analysis_device(embedder) -> None:
+    provider = getattr(embedder, "provider", "CPUExecutionProvider")
+    print("Analysis device", PROVIDER_LABELS.get(provider, "CPU"), flush=True)
 
 
 def index_library(database: Path, manifest: Path, output: Path, *,
-                  create=False, fallback=None, workers=DEFAULT_INDEX_WORKERS) -> None:
-    from .audio import Embedder
+                  create=False, fallback=None, workers=DEFAULT_INDEX_WORKERS, device=None,
+                  boundaries=False) -> None:
+    from .audio import DEFAULT_MODEL, Embedder, model_pipeline_id
     from .catalog import AUDIO_EXTENSIONS, index_paths, open_catalog
 
     if not create and not database.is_file():
@@ -29,9 +39,13 @@ def index_library(database: Path, manifest: Path, output: Path, *,
             else:
                 skipped += 1
 
-    embedder = Embedder(Path("data/musicnn_embedding.onnx"), fallback=fallback)
-    with manifest.open(encoding="utf-8-sig") as stream, open_catalog(database, write=True, create=create) as connection:
-        totals = index_paths(connection, audio_paths(stream), embedder, workers=workers, retry_errors=False)
+    embedder = Embedder(DEFAULT_MODEL, fallback=fallback, device=device)
+    report_analysis_device(embedder)
+    with manifest.open(encoding="utf-8-sig") as stream, open_catalog(
+        database, write=True, create=create, pipeline_id=model_pipeline_id(DEFAULT_MODEL),
+    ) as connection:
+        totals = index_paths(connection, audio_paths(stream), embedder, workers=workers, retry_errors=False,
+                             boundaries=boundaries)
     fields = ("examined", "indexed", "unchanged", "failed", "known_errors", "deferred")
     with output.open("x", encoding="ascii") as summary:
         print(*(totals[field] for field in fields), skipped, totals["silent"], file=summary)
@@ -40,7 +54,9 @@ def index_library(database: Path, manifest: Path, output: Path, *,
 def index_status(database: Path, manifest: Path, output: Path, *, include_unindexed=False) -> None:
     from contextlib import closing
     from itertools import batched
-    from .catalog import AUDIO_EXTENSIONS, catalogue_counts, has_silence_table, open_catalog, path_key
+    from .catalog import (
+        AUDIO_EXTENSIONS, boundary_counts, catalogue_counts, has_silence_table, open_catalog, path_key,
+    )
 
     skipped = 0
 
@@ -60,11 +76,12 @@ def index_status(database: Path, manifest: Path, output: Path, *, include_uninde
         conn.execute("CREATE TEMP TABLE library_paths (key TEXT PRIMARY KEY, path TEXT) WITHOUT ROWID")
         for batch in batched(library_keys(stream), 4096):
             conn.executemany("INSERT OR IGNORE INTO library_paths VALUES (?, ?)", batch)
-        silent = library_silent = 0
+        silent = library_silent = boundaries = boundaries_missing = 0
         has_silence = exists and has_silence_table(conn)
         if exists:
             # Count and list within the same snapshot while other batches may be committed.
             indexed, failed, silent = catalogue_counts(conn)
+            boundaries, boundaries_missing = boundary_counts(conn)
             library_indexed, library_failed, pending = conn.execute("""
                 SELECT count(t.id) - count(t.error), count(t.error), count(*) - count(t.id)
                 FROM library_paths l LEFT JOIN tracks t ON t.path_key = l.key
@@ -85,7 +102,7 @@ def index_status(database: Path, manifest: Path, output: Path, *, include_uninde
 
         with output.open("x", encoding="utf-8", newline="\n") as summary:
             print(int(exists), indexed, failed, library_indexed, library_failed, pending, skipped, len(errors),
-                  silent, library_silent, file=summary)
+                  silent, library_silent, boundaries, boundaries_missing, file=summary)
             for filename, reason in errors:
                 path = Path(filename)
                 try:
@@ -105,9 +122,10 @@ def index_status(database: Path, manifest: Path, output: Path, *, include_uninde
                 summary.writelines(path + "\n" for path, in conn.execute(query + " ORDER BY l.key"))
 
 
-def retry_failed(database: Path, output: Path, *, fallback=None, workers=DEFAULT_INDEX_WORKERS) -> None:
-    from .audio import Embedder
-    from .catalog import index_paths, open_catalog
+def retry_failed(database: Path, output: Path, *, fallback=None, workers=DEFAULT_INDEX_WORKERS,
+                 device=None) -> None:
+    from .audio import DEFAULT_MODEL, Embedder
+    from .catalog import index_paths, open_catalog, require_model_pipeline
 
     with open_catalog(database, write=True, create=False) as conn:
         conn.execute("CREATE TEMP TABLE retry_queue AS SELECT path FROM tracks WHERE error IS NOT NULL")
@@ -115,9 +133,12 @@ def retry_failed(database: Path, output: Path, *, fallback=None, workers=DEFAULT
         print("Retry progress", total, 0, 0, flush=True)
         indexed = failed = deferred = unchanged = silent = 0
         if total:
+            embedder = Embedder(DEFAULT_MODEL, fallback=fallback, device=device)
+            require_model_pipeline(conn, DEFAULT_MODEL)
+            report_analysis_device(embedder)
             paths = (Path(path) for path, in conn.execute("SELECT path FROM retry_queue"))
             stats = index_paths(
-                conn, paths, Embedder(Path("data/musicnn_embedding.onnx"), fallback=fallback),
+                conn, paths, embedder,
                 workers=workers, retry_errors=True,
                 only_errors=True, on_progress=lambda examined, indexed: print(
                     "Retry progress", total, examined, indexed, flush=True
@@ -130,14 +151,41 @@ def retry_failed(database: Path, output: Path, *, fallback=None, workers=DEFAULT
         print(total, indexed, failed, deferred, unchanged, silent, file=summary)
 
 
+def backfill_boundaries(database: Path, output: Path, *, fallback=None, workers=DEFAULT_INDEX_WORKERS,
+                        device=None) -> None:
+    from .audio import DEFAULT_MODEL, Embedder
+    from .catalog import backfill_boundaries, boundary_counts, open_catalog, require_model_pipeline
+
+    if not database.is_file():
+        raise ValueError(f"The existing SQLite index could not be found: {database}")
+    with open_catalog(database, write=True, create=False) as conn:
+        require_model_pipeline(conn, DEFAULT_MODEL)
+        _, missing = boundary_counts(conn)
+        print("Backfill progress", 0, missing, 0, flush=True)
+        if missing:
+            embedder = Embedder(DEFAULT_MODEL, fallback=fallback, device=device)
+            report_analysis_device(embedder)
+            stats = backfill_boundaries(
+                conn, embedder, workers,
+                on_progress=lambda examined, total, saved: print(
+                    "Backfill progress", examined, total, saved, flush=True
+                ),
+            )
+        else:
+            stats = {"candidates": 0, "backfilled": 0, "failed": 0}
+    with output.open("x", encoding="ascii") as summary:
+        print(stats["candidates"], stats["backfilled"], stats["failed"], file=summary)
+
+
 def report_search_progress(message):
     print("Search progress", message, flush=True)
 
 
 def journey_plan(database: Path, manifest: Path, model: Path, *,
                  minimum=None, maximum=None, duration_file=None, auto_max=None, report=None,
-                 allow_repeated_stops=False) -> list[Path]:
-    from .journey import plan_journey
+                 allow_repeated_stops=False, device=None, no_boundaries=False,
+                 boundary_weight=None) -> list[Path]:
+    from .journey import BOUNDARY_WEIGHT, plan_journey
 
     tracks, counts, played = [], [], []
     with manifest.open(encoding="utf-8-sig") as stream:
@@ -146,20 +194,22 @@ def journey_plan(database: Path, manifest: Path, model: Path, *,
             if count == "played":
                 parts = path.split("\t")
                 if len(parts) != 3 or not Path(parts[0]).is_absolute():
-                    raise ValueError("Foo Sonic received an invalid previously played track.")
+                    raise ValueError("Foo Sonic MERT received an invalid previously played track.")
                 played.append((Path(parts[0]), parts[1], parts[2]))
                 continue
             if not count.isascii() or not count.isdecimal() or not Path(path).is_absolute():
-                raise ValueError("Foo Sonic received an invalid journey plan.")
+                raise ValueError("Foo Sonic MERT received an invalid journey plan.")
             tracks.append(Path(path))
             counts.append(int(count))
     if len(tracks) < 2 or counts[-1] != 0:
-        raise ValueError("Foo Sonic received an invalid journey plan.")
+        raise ValueError("Foo Sonic MERT received an invalid journey plan.")
     return plan_journey(
         database, tracks, counts[:-1], model,
         on_segment=lambda done: print("Journey segment", done, flush=True),
         bounds=(minimum, maximum), duration_file=duration_file, auto_max=auto_max, played=played,
-        report=report, allow_repeated_stops=allow_repeated_stops,
+        report=report, allow_repeated_stops=allow_repeated_stops, device=device,
+        use_boundaries=not no_boundaries,
+        boundary_weight=BOUNDARY_WEIGHT if boundary_weight is None else boundary_weight,
     )
 
 
@@ -168,6 +218,7 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--index", action="store_true")
     action.add_argument("--index-status", action="store_true")
+    action.add_argument("--backfill-boundaries", action="store_true")
     action.add_argument("--retry-failed", action="store_true")
     action.add_argument("--preview-cleanup", action="store_true")
     action.add_argument("--apply-cleanup", action="store_true")
@@ -175,9 +226,11 @@ def main() -> None:
     action.add_argument("--journey-plan", action="store_true")
     action.add_argument("--discover", action="store_true")
     parser.add_argument("--create-index", action="store_true")
+    parser.add_argument("--boundaries", action="store_true")
     parser.add_argument("--include-unindexed", action="store_true")
     parser.add_argument("--native-decoder", type=Path)
     parser.add_argument("--workers", type=int, choices=(1, 2, DEFAULT_INDEX_WORKERS))
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"))
     parser.add_argument("--limit", type=int)
     parser.add_argument("--report-search", action="store_true")
     parser.add_argument("--candidate-paths", type=Path)
@@ -186,6 +239,8 @@ def main() -> None:
     parser.add_argument("--duration-metadata", type=Path)
     parser.add_argument("--auto-max", type=int)
     parser.add_argument("--allow-repeated-stops", action="store_true")
+    parser.add_argument("--no-boundaries", action="store_true")
+    parser.add_argument("--boundary-weight", type=float)
     parser.add_argument("database", type=Path)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
@@ -195,10 +250,16 @@ def main() -> None:
         parser.error("--auto-max requires --journey-plan")
     if args.allow_repeated_stops and not args.journey_plan:
         parser.error("--allow-repeated-stops requires --journey-plan")
-    if args.workers is not None and not (args.index or args.retry_failed):
-        parser.error("--workers requires --index or --retry-failed")
+    if args.no_boundaries and not args.journey_plan:
+        parser.error("--no-boundaries requires --journey-plan")
+    if args.boundary_weight is not None and not args.journey_plan:
+        parser.error("--boundary-weight requires --journey-plan")
+    if args.workers is not None and not (args.index or args.retry_failed or args.backfill_boundaries):
+        parser.error("--workers requires --index, --retry-failed or --backfill-boundaries")
     if args.include_unindexed and not args.index_status:
         parser.error("--include-unindexed requires --index-status")
+    if args.boundaries and not args.index:
+        parser.error("--boundaries requires --index")
     workers = args.workers if args.workers is not None else DEFAULT_INDEX_WORKERS
     report = report_search_progress if args.report_search else None
     with args.log.open("w", encoding="utf-8", newline="\n") as log, redirect_stdout(log), redirect_stderr(log):
@@ -210,31 +271,40 @@ def main() -> None:
                 fallback = NativeDecoder(args.native_decoder)
             if args.index:
                 index_library(args.database, args.input, args.output, create=args.create_index,
-                              fallback=fallback, workers=workers)
+                              fallback=fallback, workers=workers, device=args.device,
+                              boundaries=args.boundaries)
             elif args.index_status:
                 index_status(args.database, args.input, args.output, include_unindexed=args.include_unindexed)
+            elif args.backfill_boundaries:
+                backfill_boundaries(args.database, args.output, fallback=fallback, workers=workers,
+                                    device=args.device)
             elif args.retry_failed:
-                retry_failed(args.database, args.output, fallback=fallback, workers=workers)
+                retry_failed(args.database, args.output, fallback=fallback, workers=workers,
+                             device=args.device)
             elif args.preview_cleanup or args.apply_cleanup:
                 from .cleanup import apply_cleanup, preview_cleanup
 
                 cleanup = preview_cleanup if args.preview_cleanup else apply_cleanup
                 cleanup(args.database, args.output, args.input)
             else:
-                from .audio import TrackError
+                from .audio import DEFAULT_MODEL, TrackError
                 from .catalog import write_playlist
 
                 try:
-                    model = Path("data/musicnn_embedding.onnx")
+                    model = DEFAULT_MODEL
                     if args.journey_plan:
                         tracks = journey_plan(args.database, args.input, model, minimum=args.min_duration,
                                               maximum=args.max_duration, duration_file=args.duration_metadata,
                                               auto_max=args.auto_max, report=report,
-                                              allow_repeated_stops=args.allow_repeated_stops)
+                                              allow_repeated_stops=args.allow_repeated_stops,
+                                              no_boundaries=args.no_boundaries,
+                                              boundary_weight=args.boundary_weight,
+                                              device=args.device)
                     elif args.journey:
                         from .journey import find_journey
 
-                        tracks = find_journey(args.database, args.input, args.journey, model)
+                        tracks = find_journey(args.database, args.input, args.journey, model,
+                                              device=args.device)
                     else:
                         from .__main__ import find_similar
                         from .discovery import MAX_TRACK_LIMIT, TRACK_LIMIT
@@ -244,7 +314,7 @@ def main() -> None:
                             raise ValueError(f"The number of similar tracks must be between 1 and {MAX_TRACK_LIMIT}.")
                         matches = find_similar(args.database, args.input, model, limit,
                                                discover=args.discover, report=report,
-                                               candidate_paths=args.candidate_paths)
+                                               candidate_paths=args.candidate_paths, device=args.device)
                         tracks = (match.path for match in matches)
                     write_playlist(args.output, map(str, tracks))
                 except (TrackError, OSError, ValueError, sqlite3.Error) as exc:

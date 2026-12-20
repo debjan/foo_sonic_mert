@@ -91,7 +91,7 @@ std::vector<t_playback_queue_item> queue_items(const playlist_manager::ptr& mana
 }
 
 void log_transition(const std::string& message) {
-    console::print("Foo Sonic DJ Stretch: ", message.c_str());
+    console::print("Foo Sonic MERT DJ Stretch: ", message.c_str());
 }
 
 class StretchJob : public threaded_process_callback {
@@ -256,7 +256,7 @@ public:
         try {
             callback();
         } catch (const std::exception& error) {
-            console::print("Foo Sonic DJ Stretch: ", error.what());
+            console::print("Foo Sonic MERT DJ Stretch: ", error.what());
         }
     }
 
@@ -312,6 +312,8 @@ private:
             !filesystem::g_get_native_path(pair->destination.m_handle->get_path(), to)) return;
         std::vector<JourneyStop> stops{{utf8_path(from.c_str()), options.count}, {utf8_path(to.c_str()), 0}};
         JourneyOptions settings;
+        settings.device = request_.device;
+        settings.use_boundaries = options.use_boundaries;
         if (options.automatic) settings.auto_max = options.count;
         settings.played = played_;
         cancelled_ = std::make_shared<std::atomic_bool>(false);
@@ -326,7 +328,7 @@ private:
                     });
                 });
             threaded_process::g_run_modeless(job, threaded_process::flag_silent, core_api::get_main_window(),
-                "Foo Sonic DJ Stretch");
+                "Foo Sonic MERT DJ Stretch");
         } catch (...) {
             cancelled_.reset();
             throw;

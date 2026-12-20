@@ -20,59 +20,67 @@
 #include <string_view>
 #include <utility>
 
-DECLARE_COMPONENT_VERSION("Foo Sonic", "1.1.0", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
-VALIDATE_COMPONENT_FILENAME("foo_sonic.dll");
+DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.0", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
+VALIDATE_COMPONENT_FILENAME("foo_sonic_mert.dll");
 
 namespace {
 
-constexpr GUID dj_stretch_group_id = {0x49da922d, 0x65e8, 0x48ff, {0xb2, 0x0e, 0xf8, 0x15, 0x4c, 0xad, 0x1d, 0x7d}};
-constexpr GUID dj_stretch_action_id = {0x5e9c4f30, 0xb013, 0x4da8, {0xbf, 0xd2, 0xa4, 0x98, 0x76, 0x12, 0xf0, 0xe1}};
-constexpr GUID stretch_playlist_action_id = {0x187d862c, 0xc356, 0x437f, {0xac, 0xbf, 0xc9, 0x8b, 0x16, 0xf6, 0xe6, 0xc5}};
-constexpr GUID dj_stretch_count_id = {0x03988b79, 0x062f, 0x4d61, {0x9c, 0x99, 0x71, 0x58, 0x6a, 0x25, 0x70, 0xb2}};
-constexpr GUID dj_stretch_auto_id = {0x09b1dc56, 0x9dc1, 0x4742, {0x94, 0x3a, 0x49, 0x41, 0xff, 0x94, 0x96, 0x8c}};
-constexpr GUID dj_stretch_auto_max_id = {0x344dabb7, 0x64f9, 0x4638, {0x9c, 0xe7, 0xd9, 0x11, 0x75, 0x88, 0x62, 0xd7}};
-constexpr GUID track_counts_action_id = {0x220eef10, 0xe539, 0x438e, {0xbc, 0xa4, 0xdb, 0x35, 0xac, 0xaf, 0x14, 0x59}};
-constexpr GUID neighbor_count_id = {0x16088fdb, 0x0740, 0x4402, {0xa6, 0x20, 0x2b, 0x4e, 0xc8, 0x78, 0x91, 0x70}};
-constexpr GUID index_status_action_id = {0x06986fc2, 0x5b28, 0x48a7, {0x93, 0xf5, 0xca, 0x69, 0xbc, 0x73, 0x1e, 0xa3}};
-constexpr GUID group_id = {0x956b7842, 0xe18c, 0x4d81, {0x94, 0x36, 0x0c, 0x05, 0xe5, 0xef, 0x1e, 0x8b}};
-constexpr GUID neighbor_menu_id = {0x8b558cfa, 0x5c70, 0x45c0, {0x92, 0x52, 0x97, 0x2d, 0x44, 0x57, 0xf6, 0x08}};
-constexpr GUID neighbor_choice_id = {0xb82ea900, 0xf183, 0x4f87, {0x8f, 0xa2, 0xf3, 0xa4, 0x72, 0xb9, 0x25, 0x69}};
-constexpr GUID action_id = {0xf35507a4, 0x9baf, 0x4157, {0xb8, 0x24, 0x3a, 0xe1, 0xaa, 0xaa, 0xf2, 0xdc}};
-constexpr GUID journey_action_id = {0x88f44d1a, 0xbdf8, 0x4d96, {0x86, 0x52, 0xbe, 0xc3, 0xb9, 0x0b, 0x54, 0xd8}};
-constexpr GUID discovery_action_id = {0xeba771d6, 0x0629, 0x47db, {0x92, 0x24, 0x35, 0x3f, 0xed, 0x48, 0x80, 0x64}};
-constexpr GUID similarity_filter_action_id = {0x1b90ac01, 0xc6a7, 0x47b5, {0x98, 0x81, 0x9d, 0x44, 0xd7, 0xc7, 0x98, 0xc0}};
-constexpr GUID similarity_filter_id = {0xf3ad539a, 0x4148, 0x41f2, {0xa9, 0x55, 0x7b, 0x37, 0x7c, 0xed, 0x9b, 0xae}};
-constexpr GUID selection_index_action_id = {0x215cf690, 0x89be, 0x47f0, {0xa3, 0xb7, 0xdc, 0x18, 0x68, 0x4a, 0x72, 0x96}};
-constexpr GUID library_group_id = {0x8ad4baba, 0xe896, 0x4604, {0x88, 0x82, 0xdd, 0xf2, 0x32, 0x4c, 0x53, 0x07}};
-constexpr GUID index_action_id = {0xe891e829, 0x2e9d, 0x4e37, {0xb9, 0x31, 0x89, 0x17, 0xc8, 0xc6, 0xf9, 0xe9}};
-constexpr GUID index_workers_group_id = {0xffd58708, 0x357e, 0x44e6, {0xa4, 0x89, 0x1b, 0xde, 0x3e, 0xb7, 0x25, 0x91}};
-constexpr GUID index_workers_setting_id = {0x9ec4cd85, 0x8bbb, 0x47cb, {0x97, 0xf1, 0x9a, 0x4e, 0x1b, 0x28, 0xc6, 0x51}};
-constexpr GUID preferences_id = {0xe3bdc3a8, 0xbc79, 0x4a8e, {0xac, 0xda, 0x73, 0xfb, 0x34, 0x58, 0xf3, 0x11}};
-constexpr GUID backend_id = {0x12dde044, 0x7da2, 0x4f1b, {0x82, 0x3f, 0xa9, 0x6c, 0xbc, 0x90, 0xb0, 0x24}};
-constexpr GUID database_id = {0xfeb91140, 0xe964, 0x4ffa, {0x9f, 0x17, 0x2d, 0x0c, 0x33, 0x82, 0x46, 0x31}};
+constexpr GUID dj_stretch_group_id = {0xe8d1e189, 0x4ade, 0x4e2b, {0x91, 0x52, 0x86, 0xac, 0xd7, 0x2b, 0xce, 0x8f}};
+constexpr GUID dj_stretch_action_id = {0xb3986ec2, 0x97c1, 0x4ace, {0xa7, 0xa5, 0x9f, 0xb8, 0x24, 0x49, 0xd5, 0x3e}};
+constexpr GUID stretch_playlist_action_id = {0x04003661, 0x2d3c, 0x45b8, {0xbb, 0x7b, 0xd4, 0xcd, 0x69, 0x6b, 0xa9, 0xad}};
+constexpr GUID dj_stretch_count_id = {0xc655309e, 0x9f56, 0x4bb0, {0xb8, 0x32, 0xe9, 0x09, 0x20, 0x6d, 0xd8, 0x73}};
+constexpr GUID dj_stretch_auto_id = {0x69cecb6f, 0xb138, 0x4a99, {0x9b, 0x5d, 0xe8, 0x57, 0xb0, 0x1a, 0x61, 0xa3}};
+constexpr GUID dj_stretch_auto_max_id = {0xc89afe5c, 0x04e9, 0x435d, {0xa5, 0x0a, 0x87, 0x24, 0xa5, 0x43, 0x26, 0xf7}};
+constexpr GUID boundary_vectors_setting_id = {0x5f4b2c1d, 0x8a17, 0x4d3e, {0x9b, 0x62, 0x1e, 0x7c, 0x45, 0xa8, 0x30, 0xd9}};
+constexpr GUID track_counts_action_id = {0xa0e1ebfe, 0x5497, 0x4ce5, {0x95, 0xf6, 0xe4, 0x08, 0x44, 0xcb, 0xc9, 0x56}};
+constexpr GUID neighbor_count_id = {0xf8cd559c, 0xe283, 0x4b8a, {0xa6, 0x02, 0x3a, 0xcb, 0x3a, 0xa1, 0x89, 0x6a}};
+constexpr GUID index_status_action_id = {0xe2ffdb35, 0x0c23, 0x4aa3, {0xbd, 0xc1, 0xbf, 0x36, 0x7c, 0x23, 0xeb, 0x04}};
+constexpr GUID group_id = {0x36d0de6b, 0x0fd4, 0x466d, {0x9a, 0xf5, 0x5a, 0x08, 0x5c, 0x84, 0x41, 0xbf}};
+constexpr GUID neighbor_menu_id = {0xb46392c7, 0x8df8, 0x4893, {0xb6, 0x1a, 0xb6, 0x74, 0x40, 0x47, 0x99, 0x14}};
+constexpr GUID neighbor_choice_id = {0xb1b9e504, 0x0df7, 0x4d13, {0xae, 0xc0, 0xa7, 0xf5, 0xba, 0x8c, 0x8c, 0x85}};
+constexpr GUID action_id = {0xeba225f4, 0xf95e, 0x4e65, {0x80, 0x80, 0x6d, 0x8a, 0x6b, 0x74, 0x95, 0xa5}};
+constexpr GUID journey_action_id = {0xeba6ed9f, 0xc3e9, 0x456b, {0x85, 0xb0, 0x5b, 0xb1, 0xfc, 0x46, 0x6c, 0x0e}};
+constexpr GUID discovery_action_id = {0x4064bde2, 0x3be0, 0x4820, {0xb4, 0x75, 0xb3, 0x42, 0x2f, 0x22, 0xfe, 0xe9}};
+constexpr GUID similarity_filter_action_id = {0x157d7801, 0x7ace, 0x425d, {0x83, 0x99, 0x20, 0xb1, 0xf5, 0x03, 0x65, 0xbf}};
+constexpr GUID similarity_filter_id = {0x03e6a767, 0x779e, 0x40d2, {0x93, 0xa8, 0xc8, 0x8e, 0x21, 0xcb, 0xac, 0x52}};
+constexpr GUID selection_index_action_id = {0x2c74c344, 0x2289, 0x484f, {0x9b, 0x88, 0x93, 0x04, 0xa2, 0x19, 0x4e, 0x2a}};
+constexpr GUID library_group_id = {0xa4787d68, 0xf5fe, 0x499c, {0x91, 0x97, 0x91, 0xe8, 0x17, 0x51, 0x4c, 0xda}};
+constexpr GUID index_action_id = {0x2a382b38, 0x264c, 0x4780, {0xbe, 0x80, 0x7e, 0x4f, 0xfc, 0xe4, 0x72, 0xb6}};
+constexpr GUID index_workers_group_id = {0x01d71b32, 0x7d7a, 0x40da, {0x94, 0xd5, 0xc5, 0x09, 0x67, 0x72, 0xe5, 0x2d}};
+constexpr GUID index_workers_setting_id = {0xfde93af9, 0xd3f2, 0x4b8e, {0xaa, 0xaa, 0xf2, 0xf5, 0xf7, 0xfc, 0x23, 0x89}};
+constexpr GUID analysis_device_group_id = {0x3c9e7b52, 0x1d64, 0x4a0f, {0x8e, 0x27, 0x61, 0xb5, 0x4c, 0x93, 0xd0, 0x6a}};
+constexpr GUID analysis_device_setting_id = {0x7a4f2d19, 0x3b8c, 0x4e6a, {0xa1, 0x9d, 0x54, 0xc2, 0x0b, 0x7e, 0x63, 0x5f}};
+constexpr GUID preferences_id = {0x5c16fdd6, 0x646c, 0x4c80, {0xa7, 0xcd, 0x53, 0x96, 0x09, 0xf4, 0x56, 0xdf}};
+constexpr GUID backend_id = {0xd0c6023b, 0x4f9b, 0x47eb, {0xa8, 0x19, 0x73, 0x27, 0x16, 0x6e, 0xe8, 0x99}};
+constexpr GUID database_id = {0xaf3d0188, 0xfd3e, 0x4f23, {0x9e, 0x30, 0xa8, 0x6b, 0x27, 0xf6, 0x59, 0x30}};
 
-contextmenu_group_popup_factory group(group_id, contextmenu_groups::root, "Foo Sonic", 0);
+contextmenu_group_popup_factory group(group_id, contextmenu_groups::root, "Foo Sonic MERT", 0);
 contextmenu_group_popup_factory neighbor_menu(neighbor_menu_id, group_id, "Similar track count", 10);
 mainmenu_group_popup_factory library_group(library_group_id, mainmenu_groups::library,
-                                          mainmenu_commands::sort_priority_dontcare, "Foo Sonic");
+                                          mainmenu_commands::sort_priority_dontcare, "Foo Sonic MERT");
 mainmenu_group_popup_factory index_workers_group(index_workers_group_id, library_group_id, 10, "Parallel analyses");
+mainmenu_group_popup_factory analysis_device_group(analysis_device_group_id, library_group_id, 20, "Analysis device");
 mainmenu_group_popup_factory playback_group(dj_stretch_group_id, mainmenu_groups::playback,
-                                           mainmenu_commands::sort_priority_dontcare, "Foo Sonic");
-advconfig_branch_factory settings("Foo Sonic", preferences_id, advconfig_entry::guid_branch_tools, 0);
-advconfig_string_factory backend("Folder containing foo_sonic", backend_id, preferences_id, 0, "");
+                                           mainmenu_commands::sort_priority_dontcare, "Foo Sonic MERT");
+advconfig_branch_factory settings("Foo Sonic MERT", preferences_id, advconfig_entry::guid_branch_tools, 0);
+advconfig_string_factory backend("Folder containing foo_sonic_mert engine", backend_id, preferences_id, 0, "");
 advconfig_string_factory database("SQLite index path", database_id, preferences_id, 1, "");
-advconfig_integer_factory dj_stretch_count("DJ Stretch tracks per transition", "foo_sonic.dj_stretch_tracks",
+advconfig_integer_factory dj_stretch_count("DJ Stretch tracks per transition", "foo_sonic_mert.dj_stretch_tracks",
     dj_stretch_count_id, preferences_id, 2, sonic::default_stretch_tracks, 0, sonic::max_intermediate_tracks);
-advconfig_integer_factory neighbor_count("Similar tracks per search", "foo_sonic.neighbor_count",
+advconfig_integer_factory neighbor_count("Similar tracks per search", "foo_sonic_mert.neighbor_count",
     neighbor_count_id, preferences_id, 3, sonic::default_neighbor_count, 1, sonic::max_neighbor_count);
-advconfig_checkbox_factory dj_stretch_auto("DJ Stretch Auto mode", "foo_sonic.dj_stretch_auto",
+advconfig_checkbox_factory dj_stretch_auto("DJ Stretch Auto mode", "foo_sonic_mert.dj_stretch_auto",
     dj_stretch_auto_id, preferences_id, 4, false);
-advconfig_integer_factory dj_stretch_auto_max("DJ Stretch maximum tracks in Auto mode", "foo_sonic.dj_stretch_auto_max",
+advconfig_integer_factory dj_stretch_auto_max("DJ Stretch maximum tracks in Auto mode", "foo_sonic_mert.dj_stretch_auto_max",
     dj_stretch_auto_max_id, preferences_id, 5, sonic::default_stretch_tracks, 0, sonic::max_intermediate_tracks);
+advconfig_checkbox_factory boundary_vectors("Calculate boundary vectors", "foo_sonic_mert.boundary_vectors",
+    boundary_vectors_setting_id, preferences_id, 6, false);
 cfg_var_modern::cfg_int index_workers(index_workers_setting_id, sonic::default_index_workers);
+cfg_var_modern::cfg_int analysis_device(analysis_device_setting_id, 0);
 cfg_var_modern::cfg_string similarity_filter(similarity_filter_id, "");
 
 constexpr std::array index_worker_choices{1u, 2u, sonic::default_index_workers};
+constexpr std::array analysis_device_choices{0, 1, 2};
 
 unsigned configured_index_workers() {
     const auto count = index_workers.get();
@@ -80,10 +88,63 @@ unsigned configured_index_workers() {
     return choice == index_worker_choices.end() ? sonic::default_index_workers : *choice;
 }
 
+std::filesystem::path engine_root(const std::filesystem::path& legacy) {
+    const auto bundled = sonic::utf8_path(core_api::get_my_full_path()).parent_path() / L"engine";
+    std::error_code ignored;
+    return std::filesystem::is_regular_file(bundled / L"python" / L"pythonw.exe", ignored)
+        ? bundled : legacy;
+}
+
+bool engine_has_file(const std::filesystem::path& root, const wchar_t* filename) {
+    if (root.empty() || !root.is_absolute()) return false;
+    std::error_code ignored;
+    return std::filesystem::is_regular_file(
+               root / L"packages" / L"onnxruntime" / L"capi" / filename, ignored) ||
+           std::filesystem::is_regular_file(
+               root / L".venv" / L"Lib" / L"site-packages" / L"onnxruntime" / L"capi" / filename, ignored);
+}
+
+bool device_available(int choice) {
+    if (choice == 0 || choice == 1) return true;
+    const auto root = engine_root(sonic::utf8_path(backend.get().c_str()));
+    if (choice == 2) return engine_has_file(root, L"onnxruntime_providers_cuda.dll");
+    return false;
+}
+
+std::vector<int> available_device_choices() {
+    std::vector<int> choices;
+    for (const auto choice : analysis_device_choices) {
+        if (device_available(choice)) choices.push_back(choice);
+    }
+    return choices;
+}
+
+int configured_device_choice() {
+    const auto value = analysis_device.get();
+    const auto choice = std::find(analysis_device_choices.begin(), analysis_device_choices.end(), value);
+    return choice == analysis_device_choices.end() || !device_available(*choice) ? 0 : *choice;
+}
+
+void set_device_name(int choice, pfc::string_base& out) {
+    switch (choice) {
+    case 1: out = "CPU"; break;
+    case 2: out = "GPU (CUDA)"; break;
+    default: out = "Auto"; break;
+    }
+}
+
+std::wstring configured_device() {
+    switch (configured_device_choice()) {
+    case 1: return L"cpu";
+    case 2: return L"cuda";
+    default: return {};
+    }
+}
+
 bool task_active = false; // Accessed on the foobar2000 main thread.
 
 void show_error(const char* message) {
-    popup_message::g_show(message, "Foo Sonic", popup_message::icon_error);
+    popup_message::g_show(message, "Foo Sonic MERT", popup_message::icon_error);
 }
 
 search_filter_v2::ptr compile_similarity_filter(const char* query) {
@@ -252,7 +313,7 @@ public:
         else out = "Custom…";
     }
     bool get_item_description(unsigned, pfc::string_base& out) override {
-        out = "Set the result limit for both Foo Sonic similarity searches.";
+        out = "Set the result limit for both Foo Sonic MERT similarity searches.";
         return true;
     }
     bool context_get_display(unsigned index, metadb_handle_list_cref tracks, pfc::string_base& out,
@@ -302,10 +363,8 @@ struct Configuration {
 
 Configuration configuration() {
     const auto legacy = sonic::utf8_path(backend.get().c_str());
-    const auto bundled = sonic::utf8_path(core_api::get_my_full_path()).parent_path() / L"engine";
+    const auto root = engine_root(legacy);
     std::error_code ignored;
-    const auto root = std::filesystem::is_regular_file(bundled / L"python" / L"pythonw.exe", ignored)
-        ? bundled : legacy;
     auto path = sonic::utf8_path(database.get().c_str());
     if (!path.empty()) return {root, std::move(path), false};
     if (legacy.is_absolute()) {
@@ -314,9 +373,9 @@ Configuration configuration() {
     }
     pfc::string8 profile;
     if (!filesystem::g_get_native_path(core_api::get_profile_path(), profile)) {
-        throw std::runtime_error("Could not find the local foobar2000 profile for the Foo Sonic index.");
+        throw std::runtime_error("Could not find the local foobar2000 profile for the Foo Sonic MERT index.");
     }
-    return {root, sonic::utf8_path(profile.c_str()) / L"foo_sonic" / L"sonic.sqlite3", true};
+    return {root, sonic::utf8_path(profile.c_str()) / L"foo_sonic_mert" / L"sonic.sqlite3", true};
 }
 
 void start_task(const threaded_process_callback::ptr& callback, unsigned flags, const char* title) {
@@ -334,7 +393,7 @@ void start_task(const threaded_process_callback::ptr& callback, unsigned flags, 
 
 void create_result_playlist(const std::string& display_name, metadb_handle_list_cref tracks) {
     const auto manager = playlist_manager::get();
-    const auto name = "Foo Sonic - " + display_name;
+    const auto name = "Foo Sonic MERT - " + display_name;
     const auto slot = manager->create_playlist(name.c_str(), name.size(), manager->get_playlist_count());
     if (slot == SIZE_MAX) throw std::runtime_error("Could not create the result playlist.");
     if (!manager->playlist_add_items(slot, tracks, bit_array_false())) {
@@ -411,7 +470,7 @@ public:
                 std::error_code error;
                 if (!sonic::is_local_audio_file(sonic::utf8_path(filename), error)) {
                     if (stretch_playlist && !source_track) {
-                        console::print("Foo Sonic DJ Stretch: Skipped unavailable intermediate track: ", filename.c_str());
+                        console::print("Foo Sonic MERT DJ Stretch: Skipped unavailable intermediate track: ", filename.c_str());
                         ++skipped_intermediates_;
                         continue;
                     }
@@ -447,7 +506,7 @@ public:
         }
         if (handles_.get_count() == 0) {
             const auto* message = filter_.is_valid()
-                ? "No accessible tracks in the Foo Sonic index matched the Media Library query."
+                ? "No accessible tracks in the Foo Sonic MERT index matched the Media Library query."
                 : "No accessible neighbors were found in the index.";
             if (stops_.empty()) log_search(message);
             show_error(message);
@@ -463,7 +522,7 @@ public:
             if (skipped_intermediates_) {
                 const auto message = "Playlist created. Unavailable intermediate tracks skipped: " +
                     std::to_string(skipped_intermediates_) + ". See View > Console for their paths.";
-                popup_message::g_show(message.c_str(), "Foo Sonic - DJ Stretch");
+                popup_message::g_show(message.c_str(), "Foo Sonic MERT - DJ Stretch");
             }
         } catch (const std::exception& error) {
             if (stops_.empty()) log_search((std::string("Could not create the playlist. ") + error.what()).c_str());
@@ -479,7 +538,7 @@ public:
 
 private:
     void log_search(const char* message) const {
-        console::print(request_.discovery ? "Foo Sonic Discovery: " : "Foo Sonic Similarity: ", message);
+        console::print(request_.discovery ? "Foo Sonic MERT Discovery: " : "Foo Sonic MERT Similarity: ", message);
     }
 
     void write_durations(std::ostream& output, threaded_process_status& status, abort_callback& abort) {
@@ -544,11 +603,11 @@ public:
     }
     bool get_item_description(unsigned index, pfc::string_base& out) override {
         switch (index) {
-            case journey: out = "Arrange the selected tracks and connect them using the Foo Sonic index."; break;
+            case journey: out = "Arrange the selected tracks and connect them using the Foo Sonic MERT index."; break;
             case discovery: out = "Find similar tracks with more variety across artists and albums."; break;
-            case index_selection: out = "Add selected files to the Foo Sonic index and reuse unchanged entries."; break;
-            case edit_filter: out = "Limit both Foo Sonic similarity searches with a foobar2000 Media Library query."; break;
-            default: out = "Find similar tracks in the Foo Sonic index and open them in a new playlist."; break;
+            case index_selection: out = "Add selected files to the Foo Sonic MERT index and reuse unchanged entries."; break;
+            case edit_filter: out = "Limit both Foo Sonic MERT similarity searches with a foobar2000 Media Library query."; break;
+            default: out = "Find similar tracks in the Foo Sonic MERT index and open them in a new playlist."; break;
         }
         return true;
     }
@@ -585,6 +644,8 @@ public:
             auto config = configuration();
             request.root = std::move(config.root);
             request.database = std::move(config.index);
+            request.device = configured_device();
+            settings.device = request.device;
             if (is_journey) {
                 std::vector<sonic::JourneyEntry> entries;
                 entries.reserve(tracks.get_count());
@@ -602,12 +663,12 @@ public:
                             if (!threaded_process::g_run_modal(callback,
                                 threaded_process::flag_show_abort | threaded_process::flag_show_progress |
                                     threaded_process::flag_show_item,
-                                dialog, "Foo Sonic - Previewing the journey")) return false;
+                                dialog, "Foo Sonic MERT - Previewing the journey")) return false;
                             result.add_items(callback->preview_tracks());
                             return true;
                         } catch (const std::exception& error) {
                             const auto message = pfc::stringcvt::string_wide_from_utf8(error.what());
-                            MessageBoxW(dialog, message.get_ptr(), L"Foo Sonic", MB_OK | MB_ICONERROR);
+                            MessageBoxW(dialog, message.get_ptr(), L"Foo Sonic MERT", MB_OK | MB_ICONERROR);
                             return false;
                         }
                     }) || task_active) return;
@@ -636,8 +697,8 @@ public:
             const auto query = is_journey ? pfc::string8() : similarity_filter.get();
             auto callback = fb2k::service_new<PlaylistSearch>(
                 std::move(request), std::move(name), std::move(stops), settings, false, query.c_str());
-            const auto task_title = is_journey ? "Foo Sonic - Creating a sonic journey"
-                : is_discovery ? "Foo Sonic - Discovering similar tracks" : "Foo Sonic - Finding similar tracks";
+            const auto task_title = is_journey ? "Foo Sonic MERT - Creating a sonic journey"
+                : is_discovery ? "Foo Sonic MERT - Discovering similar tracks" : "Foo Sonic MERT - Finding similar tracks";
             start_task(callback, is_journey ? threaded_process::flag_show_progress : 0, task_title);
         } catch (const std::exception& error) {
             show_error(error.what());
@@ -712,7 +773,11 @@ public:
                     std::to_string(total) + " files. Indexed " + std::to_string(indexed) + ".";
                 status.set_item(message.c_str());
             }, [&] { abort.check(); }, config_.create_index,
-            [&](const auto& directory) { sonic::serve_native_decode(directory, abort); });
+            [&](const auto& directory) { sonic::serve_native_decode(directory, abort); }, device_,
+            [](const std::string& device) {
+                const auto message = "Foo Sonic MERT: Indexing on " + device + ".";
+                console::print(message.c_str());
+            }, boundaries_);
         } catch (const exception_aborted&) {
             throw;
         } catch (const std::exception& error) {
@@ -734,12 +799,14 @@ public:
             std::to_string(result_.known_errors) + " existing errors, " +
             std::to_string(result_.deferred) + " unavailable or changed during indexing, " +
             std::to_string(result_.skipped + skipped_) + (selection_ ? " unsupported selected items." : " unsupported library items.");
-        popup_message::g_show(message.c_str(), selection_ ? "Foo Sonic - Index current selection" : "Foo Sonic");
+        popup_message::g_show(message.c_str(), selection_ ? "Foo Sonic MERT - Index current selection" : "Foo Sonic MERT");
     }
 
 private:
     Configuration config_;
     const unsigned workers_ = configured_index_workers();
+    const std::wstring device_ = configured_device();
+    const bool boundaries_ = boundary_vectors.get();
     metadb_handle_list items_;
     bool selection_ = false;
     sonic::IndexSummary result_;
@@ -749,15 +816,17 @@ private:
 
 void start_selection_index(metadb_handle_list_cref tracks) {
     auto callback = fb2k::service_new<IndexTracks>(configuration(), tracks);
-    start_task(callback, threaded_process::flag_show_progress, "Foo Sonic - Indexing selected tracks");
+    start_task(callback, threaded_process::flag_show_progress, "Foo Sonic MERT - Indexing selected tracks");
 }
 
-enum class IndexOperation { status, retry, unindexed };
+enum class IndexOperation { status, retry, backfill, unindexed };
 
 class IndexMaintenance : public threaded_process_callback {
 public:
     IndexMaintenance(const Configuration& config, IndexOperation operation) : config_(config), operation_(operation) {
-        if (operation_ != IndexOperation::retry) library_manager::get()->get_all_items(items_);
+        if (operation_ != IndexOperation::retry && operation_ != IndexOperation::backfill) {
+            library_manager::get()->get_all_items(items_);
+        }
     }
 
     void run(threaded_process_status& status, abort_callback& abort) override {
@@ -771,7 +840,25 @@ public:
                         const auto label = "Checked " + std::to_string(examined) + " of " +
                             std::to_string(total) + " failed files. Recovered " + std::to_string(recovered) + ".";
                         status.set_item(label.c_str());
-                    }, guard, [&](const auto& directory) { sonic::serve_native_decode(directory, abort); });
+                    }, guard, [&](const auto& directory) { sonic::serve_native_decode(directory, abort); }, device_,
+                    [](const std::string& device) {
+                        const auto message = "Foo Sonic MERT: Retrying failed files on " + device + ".";
+                        console::print(message.c_str());
+                    });
+            } else if (operation_ == IndexOperation::backfill) {
+                status.set_item("Computing journey boundary vectors");
+                backfill_ = sonic::backfill_index_boundaries(config_.root, config_.index, workers_,
+                    [&](std::size_t examined, std::size_t total, std::size_t computed) {
+                        if (total) status.set_progress(examined, total);
+                        const auto label = "Checked " + std::to_string(examined) + " of " +
+                            std::to_string(total) + " tracks. Computed " + std::to_string(computed) +
+                            " boundary vectors.";
+                        status.set_item(label.c_str());
+                    }, guard, [&](const auto& directory) { sonic::serve_native_decode(directory, abort); }, device_,
+                    [](const std::string& device) {
+                        const auto message = "Foo Sonic MERT: Backfilling journey boundaries on " + device + ".";
+                        console::print(message.c_str());
+                    });
             } else {
                 std::function<void(const std::string&)> add_unindexed;
                 if (operation_ == IndexOperation::unindexed) {
@@ -810,16 +897,23 @@ public:
         return summary_;
     }
 
+    sonic::BackfillSummary take_backfill() const {
+        if (!error_.empty()) throw std::runtime_error(error_);
+        return backfill_;
+    }
+
     metadb_handle_list_cref unindexed_tracks() const { return unindexed_; }
 
 private:
     const Configuration config_;
     const unsigned workers_ = configured_index_workers();
+    const std::wstring device_ = configured_device();
     IndexOperation operation_;
     metadb_handle_list items_;
     metadb_handle_list unindexed_;
     sonic::IndexStatus report_;
     sonic::RetrySummary summary_;
+    sonic::BackfillSummary backfill_;
     std::string error_;
 };
 
@@ -871,7 +965,7 @@ std::optional<std::wstring> clean_up_index(const Configuration& config, HWND win
     constexpr auto flags = threaded_process::flag_show_abort | threaded_process::flag_show_progress |
         threaded_process::flag_show_item;
     auto prepare = fb2k::service_new<IndexCleanup>(config);
-    if (!threaded_process::g_run_modal(prepare, flags, window, "Foo Sonic - Previewing index cleanup")) return {};
+    if (!threaded_process::g_run_modal(prepare, flags, window, "Foo Sonic MERT - Previewing index cleanup")) return {};
     const auto preview = prepare->take_preview();
     const auto protected_label = L"Unverified paths to keep (" + std::to_wstring(preview.protected_count) + L").";
     if (preview.entries.empty()) {
@@ -880,7 +974,7 @@ std::optional<std::wstring> clean_up_index(const Configuration& config, HWND win
 
     const auto count = preview.entries.size();
     const auto missing_label = count == 1 ? L" missing path" : L" missing paths";
-    std::wstring message = L"Remove " + std::to_wstring(count) + missing_label + L" from the Foo Sonic index?\r\n\r\n" +
+    std::wstring message = L"Remove " + std::to_wstring(count) + missing_label + L" from the Foo Sonic MERT index?\r\n\r\n" +
         protected_label + L" Music files stay on disk.\r\n\r\n";
     constexpr std::size_t examples = 5;
     for (std::size_t i = 0; i < (std::min)(count, examples); ++i) {
@@ -888,11 +982,11 @@ std::optional<std::wstring> clean_up_index(const Configuration& config, HWND win
         message += sonic::utf8_path(entry.substr(0, entry.find('\t'))).wstring() + L"\r\n";
     }
     if (count > examples) message += L"… and " + std::to_wstring(count - examples) + L" more.";
-    if (MessageBoxW(window, message.c_str(), L"Foo Sonic - Confirm index cleanup",
+    if (MessageBoxW(window, message.c_str(), L"Foo Sonic MERT - Confirm index cleanup",
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return {};
 
     auto apply = fb2k::service_new<IndexCleanup>(config, &preview);
-    if (!threaded_process::g_run_modal(apply, flags, window, "Foo Sonic - Cleaning up old paths")) {
+    if (!threaded_process::g_run_modal(apply, flags, window, "Foo Sonic MERT - Cleaning up old paths")) {
         return L"Cleanup stopped. The index status was refreshed.";
     }
     const auto result = apply->result();
@@ -907,7 +1001,7 @@ void open_index_status(const Configuration& config) {
         [&](HWND window, bool create_playlist) -> std::optional<sonic::IndexStatus> {
             auto callback = fb2k::service_new<IndexMaintenance>(config, create_playlist ?
                 IndexOperation::unindexed : IndexOperation::status);
-            const auto title = create_playlist ? "Foo Sonic - Finding unindexed tracks" : "Foo Sonic - Reading index status";
+            const auto title = create_playlist ? "Foo Sonic MERT - Finding unindexed tracks" : "Foo Sonic MERT - Reading index status";
             if (!threaded_process::g_run_modal(callback, flags, window, title)) {
                 return std::nullopt;
             }
@@ -919,10 +1013,18 @@ void open_index_status(const Configuration& config) {
         },
         [&](HWND window) -> std::optional<sonic::RetrySummary> {
             auto callback = fb2k::service_new<IndexMaintenance>(config, IndexOperation::retry);
-            if (!threaded_process::g_run_modal(callback, flags, window, "Foo Sonic - Retrying failed files")) {
+            if (!threaded_process::g_run_modal(callback, flags, window, "Foo Sonic MERT - Retrying failed files")) {
                 return std::nullopt;
             }
             return callback->summary();
+        },
+        [&](HWND window) -> std::optional<sonic::BackfillSummary> {
+            auto callback = fb2k::service_new<IndexMaintenance>(config, IndexOperation::backfill);
+            if (!threaded_process::g_run_modal(callback, flags, window,
+                    "Foo Sonic MERT - Backfilling journey boundaries")) {
+                return std::nullopt;
+            }
+            return callback->take_backfill();
         },
         [&](HWND window) {
             return clean_up_index(config, window);
@@ -938,8 +1040,8 @@ public:
         out = index == 0 ? "Index new or changed tracks" : "Index status";
     }
     bool get_description(t_uint32 index, pfc::string_base& out) override {
-        out = index == 0 ? "Update the existing Foo Sonic index using the foobar2000 media library."
-            : "View index coverage, create a playlist of unindexed tracks, retry failed files or clean up old paths.";
+        out = index == 0 ? "Update the existing Foo Sonic MERT index using the foobar2000 media library."
+            : "View index coverage, create a playlist of unindexed tracks, backfill journey boundaries, retry failed files or clean up old paths.";
         return true;
     }
     bool get_display(t_uint32 index, pfc::string_base& out, t_uint32& flags) override {
@@ -960,7 +1062,7 @@ public:
                 show_error("The foobar2000 media library is empty.");
                 return;
             }
-            start_task(callback, threaded_process::flag_show_progress, "Foo Sonic - Updating the index");
+            start_task(callback, threaded_process::flag_show_progress, "Foo Sonic MERT - Updating the index");
         } catch (const std::exception& error) {
             show_error(error.what());
         }
@@ -975,9 +1077,9 @@ public:
     t_uint32 get_command_count() override { return static_cast<t_uint32>(index_worker_choices.size()); }
     GUID get_command(t_uint32 index) override {
         static constexpr GUID commands[] = {
-            {0x4e57fbac, 0x2fe0, 0x4a65, {0x92, 0x07, 0x1a, 0x46, 0x0c, 0x96, 0xde, 0x18}},
-            {0x4e7ef5e2, 0x28e5, 0x47d8, {0xaa, 0x98, 0xff, 0x37, 0x44, 0x37, 0x49, 0x22}},
-            {0xbb781289, 0x26bf, 0x46b4, {0x95, 0xb5, 0x5c, 0x48, 0x25, 0x03, 0x07, 0x04}},
+            {0x47aae8d5, 0x50e3, 0x4f2a, {0x8d, 0x6c, 0xb7, 0x75, 0xe4, 0x4b, 0xbe, 0x29}},
+            {0x7e094946, 0xaed7, 0x4e61, {0x86, 0x14, 0x8b, 0xcb, 0xf1, 0x54, 0x71, 0x6f}},
+            {0x04bb1dc5, 0x5f75, 0x498b, {0xa7, 0x11, 0x12, 0x93, 0x85, 0x71, 0x55, 0xff}},
         };
         return commands[index];
     }
@@ -985,7 +1087,7 @@ public:
         out = std::to_string(index_worker_choices[index]).c_str();
     }
     bool get_description(t_uint32, pfc::string_base& out) override {
-        out = "Set how many tracks Foo Sonic can analyze at once when indexing or retrying failed files.";
+        out = "Set how many tracks Foo Sonic MERT can analyze at once when indexing or retrying failed files.";
         return true;
     }
     bool get_display(t_uint32 index, pfc::string_base& out, t_uint32& flags) override {
@@ -1000,6 +1102,44 @@ public:
 };
 
 mainmenu_commands_factory_t<IndexWorkersCommand> index_workers_command;
+
+class IndexDeviceCommand : public mainmenu_commands {
+public:
+    GUID get_parent() override { return analysis_device_group_id; }
+    t_uint32 get_command_count() override { return static_cast<t_uint32>(available_device_choices().size()); }
+    GUID get_command(t_uint32 index) override {
+        static constexpr GUID commands[] = {
+            {0x5d2c6e41, 0x8f3b, 0x4c7a, {0x9b, 0x1e, 0x2f, 0x6a, 0x84, 0x5d, 0xc3, 0x70}},
+            {0x6e3d7f52, 0x9a4c, 0x4d8b, {0xac, 0x2f, 0x3a, 0x7b, 0x95, 0x6e, 0xd4, 0x81}},
+            {0x7f4e8a63, 0xab5d, 0x4e9c, {0xbd, 0x3a, 0x4b, 0x8c, 0xa6, 0x7f, 0xe5, 0x92}},
+        };
+        const auto choices = available_device_choices();
+        return commands[index < choices.size() ? choices[index] : 0];
+    }
+    void get_name(t_uint32 index, pfc::string_base& out) override {
+        const auto choices = available_device_choices();
+        set_device_name(choices[index < choices.size() ? index : 0], out);
+    }
+    bool get_description(t_uint32, pfc::string_base& out) override {
+        out = "Choose whether Foo Sonic MERT analyzes tracks on the CPU, on an NVIDIA CUDA GPU, or automatically.";
+        return true;
+    }
+    bool get_display(t_uint32 index, pfc::string_base& out, t_uint32& flags) override {
+        const auto choices = available_device_choices();
+        const auto choice = choices[index < choices.size() ? index : 0];
+        set_device_name(choice, out);
+        flags = choice == configured_device_choice() ? flag_radiochecked : 0;
+        if (task_active) flags |= flag_disabled;
+        return true;
+    }
+    void execute(t_uint32 index, ctx_t) override {
+        if (task_active) return;
+        const auto choices = available_device_choices();
+        if (index < choices.size()) analysis_device.set(choices[index]);
+    }
+};
+
+mainmenu_commands_factory_t<IndexDeviceCommand> index_device_command;
 
 struct StretchPlaylistDialog {
     const char* source_name;
@@ -1097,10 +1237,12 @@ void create_stretch_playlist() {
     stops.back().tracks_after = 0;
     auto config = configuration();
     sonic::SearchRequest request{std::move(config.root), std::move(config.index)};
+    request.device = configured_device();
     sonic::JourneyOptions settings;
     settings.allow_repeated_stops = true;
+    settings.device = request.device;
     auto callback = fb2k::service_new<PlaylistSearch>(std::move(request), name, std::move(stops), settings);
-    start_task(callback, threaded_process::flag_show_progress, "Foo Sonic - Creating a DJ Stretch playlist");
+    start_task(callback, threaded_process::flag_show_progress, "Foo Sonic MERT - Creating a DJ Stretch playlist");
 }
 
 class StretchCommand : public mainmenu_commands {
@@ -1147,6 +1289,7 @@ public:
                 auto config = configuration();
                 request.root = std::move(config.root);
                 request.database = std::move(config.index);
+                request.device = configured_device();
             }
             sonic::toggle_dj_stretch(request, [] {
                 const bool automatic = dj_stretch_auto.get();

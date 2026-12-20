@@ -1,0 +1,28 @@
+[project]
+name = "foo-sonic-mert"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "numpy==2.5.5",
+    "onnx>=1.24.0",
+    "onnxruntime==1.32.0",
+]
+
+[[tool.ty.overrides]]
+include = ["foo_sonic_mert/*", "tests/test_journey.py", "tests/test_discovery.py", "tools"]
+[tool.ty.overrides.rules]
+missing-union-attribute = "ignore"
+
+[[tool.ty.overrides]]
+include = ["foo_sonic_mert/audio.py", "tests/test_device.py", "tests/test_journey.py", "tests/test_prototype.py"]
+[tool.ty.overrides.rules]
+invalid-argument-type = "ignore"
+
+[[tool.ty.overrides]]
+include = ["tools/quantize_mert.py"]
+[tool.ty.overrides.rules]
+no-matching-overload = "ignore"
+unsupported-operator = "ignore"
+
+[tool.ruff.lint]
+ignore = ["E501", "E402", "I001", "B023", "BLE001", "SIM117", "PLW1510"]

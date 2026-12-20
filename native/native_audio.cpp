@@ -18,7 +18,7 @@ namespace {
 constexpr double silence_peak = 1e-7;
 constexpr double audible_peak = 1e-5;
 constexpr size_t max_pcm_bytes = 64 * 1024 * 1024;
-constexpr unsigned clip_seconds = 27;
+constexpr unsigned clip_seconds = 15;
 
 std::string decode(const fs::path& request, abort_callback& abort) {
     std::ifstream source(request / L"request.txt", std::ios::binary);

@@ -2,9 +2,9 @@
 #include <commctrl.h>
 #include "resource.h"
 
-IDD_JOURNEY DIALOGEX 0, 0, 370, 373
+IDD_JOURNEY DIALOGEX 0, 0, 370, 391
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Foo Sonic - Sonic journey"
+CAPTION "Foo Sonic MERT - Sonic journey"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Arrange the selected tracks in playback order.", -1, 8, 8, 350, 10
@@ -19,24 +19,28 @@ BEGIN
     CONTROL         "&Auto", IDC_JOURNEY_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 181, 37, 13
     LTEXT           "Maximum added per pair", -1, 52, 183, 96, 10
     COMBOBOX        IDC_JOURNEY_AUTO_MAX, 150, 179, 45, 96, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Intermediate track duration (m:ss or seconds)", -1, 8, 199, 354, 47
-    LTEXT           "M&inimum", -1, 17, 215, 38, 10
-    EDITTEXT        IDC_JOURNEY_MIN_DURATION, 58, 212, 56, 14, ES_AUTOHSCROLL
-    LTEXT           "Ma&ximum", -1, 127, 215, 38, 10
-    EDITTEXT        IDC_JOURNEY_MAX_DURATION, 168, 212, 56, 14, ES_AUTOHSCROLL
-    LTEXT           "Leave either field blank for no limit.", IDC_JOURNEY_DURATION_HELP, 17, 231, 334, 10
-    PUSHBUTTON      "&Preview route", IDC_JOURNEY_PREVIEW, 8, 253, 82, 16
+    AUTOCHECKBOX    "Use boundary &vectors", IDC_JOURNEY_BOUNDARIES, 8, 198, 108, 12, WS_TABSTOP
+    LTEXT           "Boundary &weight (0-1)", -1, 122, 200, 90, 10
+    EDITTEXT        IDC_JOURNEY_BOUNDARY_WEIGHT, 216, 197, 38, 14, ES_AUTOHSCROLL
+    LTEXT           "Default 0.2.", IDC_JOURNEY_BOUNDARY_HELP, 258, 200, 104, 10
+    GROUPBOX        "Intermediate track duration (m:ss or seconds)", -1, 8, 217, 354, 47
+    LTEXT           "M&inimum", -1, 17, 233, 38, 10
+    EDITTEXT        IDC_JOURNEY_MIN_DURATION, 58, 230, 56, 14, ES_AUTOHSCROLL
+    LTEXT           "Ma&ximum", -1, 127, 233, 38, 10
+    EDITTEXT        IDC_JOURNEY_MAX_DURATION, 168, 230, 56, 14, ES_AUTOHSCROLL
+    LTEXT           "Leave either field blank for no limit.", IDC_JOURNEY_DURATION_HELP, 17, 249, 334, 10
+    PUSHBUTTON      "&Preview route", IDC_JOURNEY_PREVIEW, 8, 271, 82, 16
     LTEXT           "Calculate the playback order before creating the playlist.",
-                    IDC_JOURNEY_PREVIEW_STATUS, 98, 256, 264, 11
-    LISTBOX         IDC_JOURNEY_PREVIEW_TRACKS, 8, 276, 354, 67,
+                    IDC_JOURNEY_PREVIEW_STATUS, 98, 274, 264, 11
+    LISTBOX         IDC_JOURNEY_PREVIEW_TRACKS, 8, 294, 354, 67,
                     LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_TABSTOP
-    DEFPUSHBUTTON   "Create playlist", IDOK, 221, 349, 73, 16
-    PUSHBUTTON      "Cancel", IDCANCEL, 301, 349, 61, 16
+    DEFPUSHBUTTON   "Create playlist", IDOK, 221, 367, 73, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 301, 367, 61, 16
 END
 
 IDD_INDEX_STATUS DIALOGEX 0, 0, 402, 322
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Foo Sonic - Index status"
+CAPTION "Foo Sonic MERT - Index status"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT         "Index file", -1, 8, 10, 38, 10
@@ -48,6 +52,7 @@ BEGIN
     LTEXT         "New files are counted here. Updates to existing files are checked when indexing.",
                   -1, 8, 66, 386, 10
     PUSHBUTTON    "Create playlist of &unindexed tracks", IDC_INDEX_UNINDEXED, 8, 80, 151, 16
+    PUSHBUTTON    "&Backfill journey boundaries", IDC_INDEX_BACKFILL, 167, 80, 151, 16
     LTEXT         "", IDC_INDEX_LIST_HEADING, 8, 108, 386, 10
     LISTBOX       IDC_INDEX_ERRORS, 8, 121, 386, 91, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_TABSTOP
     EDITTEXT      IDC_INDEX_ERROR_DETAIL, 8, 217, 386, 62, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
@@ -60,7 +65,7 @@ END
 
 IDD_TRACK_COUNTS DIALOGEX 0, 0, 236, 157
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Foo Sonic - Track counts"
+CAPTION "Foo Sonic MERT - Track counts"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT         "&Similar tracks per search", -1, 10, 14, 148, 10
@@ -78,7 +83,7 @@ END
 
 IDD_NEIGHBOR_COUNT DIALOGEX 0, 0, 236, 56
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Foo Sonic - Similar track count"
+CAPTION "Foo Sonic MERT - Similar track count"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT         "&Similar tracks per search", -1, 10, 14, 148, 10
@@ -89,7 +94,7 @@ END
 
 IDD_SIMILARITY_FILTER DIALOGEX 0, 0, 348, 98
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Foo Sonic - Similarity filter"
+CAPTION "Foo Sonic MERT - Similarity filter"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT         "Media Library &query for both similarity modes", -1, 10, 10, 328, 10
@@ -103,7 +108,7 @@ END
 
 IDD_STRETCH_PLAYLIST DIALOGEX 0, 0, 276, 110
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Foo Sonic - Create DJ Stretch playlist"
+CAPTION "Foo Sonic MERT - Create DJ Stretch playlist"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT         "Source playlist", -1, 10, 11, 79, 10

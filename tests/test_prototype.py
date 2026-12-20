@@ -8,19 +8,24 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 import wave
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 
-from foo_sonic.__main__ import find_similar
-from foo_sonic.audio import (
-    DIMENSIONS, MEL_BANDS, PATCH_FRAMES, SAMPLE_RATE, Decoder, TrackError, clip_ranges,
-    SilentTrack, audible_clips, log_mel_patches, model_bytes, read_pcm,
+from foo_sonic_mert import audio
+from foo_sonic_mert.__main__ import find_similar
+from foo_sonic_mert.audio import (
+    CLIP_SECONDS, DEFAULT_MODEL, DIMENSIONS, MIN_SAMPLES, SAMPLE_RATE, Decoder, TrackError,
+    analysis_ranges, audible_clips, boundary_ranges, clip_ranges, normalize_waveform, read_pcm,
+    SilentTrack, verify_model, wave_batch,
 )
-from foo_sonic.catalog import Track, index, lookup, neighbors, open_catalog, save_results
+from foo_sonic_mert.catalog import (
+    Track, index, lookup, neighbors, open_catalog, require_model_pipeline, save_results,
+)
 
 
-MODEL = Path("data/musicnn_embedding.onnx").absolute()
+MODEL = DEFAULT_MODEL.absolute()
 
 
 def unit_vector(dimension=0):
@@ -51,35 +56,81 @@ class AudioTests(unittest.TestCase):
             if command[command.index("-i") - 2:command.index("-i")] == ["-f", "mp3"]:
                 self.assertEqual(command[command.index("-ss") + 1], "0.000000")
                 return samples
-            if "15.500000" in command:
+            if "17.500000" in command:
                 return bytes(len(samples))
             raise TrackError("Header missing")
 
-        with patch("foo_sonic.audio.shutil.which", side_effect=lambda name: name):
-            with patch("foo_sonic.audio.run_decoder", side_effect=decode) as run:
+        with patch("foo_sonic_mert.audio.shutil.which", side_effect=lambda name: name):
+            with patch("foo_sonic_mert.audio.run_decoder", side_effect=decode) as run:
                 clips = Decoder().clips(path)
         self.assertEqual(run.call_count, 5)
         self.assertEqual(len(clips), 1)
         np.testing.assert_array_equal(clips[0], np.ones(10, dtype="<f4"))
 
-    def test_short_clips_and_log_mel(self):
-        self.assertEqual(clip_ranges(None), [(0, 27)])
-        self.assertEqual(clip_ranges(12), [(0, 27)])
-        self.assertEqual(clip_ranges(100), [(15.5, 9), (45.5, 9), (75.5, 9)])
-        for seconds, expected in ((1, 1), (9, 3), (27, 9)):
-            with self.subTest(seconds=seconds):
-                pcm = np.zeros(seconds * SAMPLE_RATE, dtype=np.float32)
-                patches = log_mel_patches(pcm)
-                self.assertEqual(patches.shape, (expected, PATCH_FRAMES, MEL_BANDS))
-                self.assertEqual(patches.dtype, np.float32)
-                self.assertFalse(np.any(patches))
+    def test_clip_ranges(self):
+        self.assertEqual(clip_ranges(None), [(0, 15)])
+        self.assertEqual(clip_ranges(12), [(0, 15)])
+        self.assertEqual(clip_ranges(100), [(17.5, 5), (47.5, 5), (77.5, 5)])
+        self.assertEqual(boundary_ranges(None), [(0, 5)])
+        self.assertEqual(boundary_ranges(4), [(0, 5)])
+        self.assertEqual(boundary_ranges(100), [(0, 5), (95.0, 5)])
+        self.assertEqual(analysis_ranges(12), ([(0, 15)], 1))
+        self.assertEqual(analysis_ranges(100), ([(17.5, 5), (47.5, 5), (77.5, 5), (0, 5), (95.0, 5)], 3))
+
+    def test_waveform_normalization_and_padding(self):
+        first = np.linspace(-1, 1, SAMPLE_RATE * 2, dtype=np.float32)
+        second = np.sin(np.arange(SAMPLE_RATE // 2, dtype=np.float32) * 0.1)
+        values, mask = wave_batch([first, second])
+        self.assertEqual(values.shape, (2, first.size))
+        self.assertEqual(values.dtype, np.float32)
+        self.assertEqual(mask.shape, values.shape)
+        self.assertEqual(mask.dtype, np.float32)
+        self.assertAlmostEqual(float(values[0].mean()), 0.0, places=5)
+        self.assertAlmostEqual(float(values[0].std()), 1.0, places=5)
+        np.testing.assert_array_equal(mask[0], np.ones(first.size, dtype=np.float32))
+        self.assertTrue(np.all(mask[1, :second.size] == 1))
+        self.assertFalse(np.any(mask[1, second.size:]))
+        self.assertFalse(np.any(values[1, second.size:]))
+        self.assertAlmostEqual(float(values[1, :second.size].mean()), 0.0, places=5)
+        self.assertAlmostEqual(float(values[1, :second.size].std()), 1.0, places=5)
+
+    def test_tiny_clips_are_padded_to_the_model_minimum(self):
+        clip = np.arange(10, dtype=np.float32)
+        values, mask = wave_batch([clip])
+        self.assertEqual(values.shape, (1, MIN_SAMPLES))
+        self.assertEqual(mask.shape, (1, MIN_SAMPLES))
+        np.testing.assert_array_equal(normalize_waveform(clip), values[0, :10])
+        self.assertTrue(np.all(mask[0] == 1))
+        self.assertFalse(np.any(values[0, 10:]))
 
     def test_unverified_weights_are_rejected(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "model.onnx"
             path.write_bytes(b"invalid")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
-                model_bytes(path)
+                verify_model(path)
+            with self.assertRaisesRegex(ValueError, "Model missing"):
+                verify_model(Path(directory) / "absent.onnx")
+
+    def test_known_model_variants_are_accepted_with_distinct_pipelines(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "model.onnx"
+            path.write_bytes(b"variant")
+            self.assertEqual(audio.MODEL_VARIANTS[audio.MODEL_SHA256], "fp32")
+            self.assertEqual(set(audio.MODEL_VARIANTS.values()), {"fp32", "int8", "fp16"})
+            self.assertEqual(len(audio.KNOWN_PIPELINE_IDS), 3)
+            try:
+                for digest in audio.MODEL_VARIANTS:
+                    audio._DIGESTS.clear()
+                    fake = SimpleNamespace(hexdigest=lambda digest=digest: digest)
+                    with patch.object(audio.hashlib, "file_digest", return_value=fake):
+                        self.assertEqual(audio.verify_model(path), path)
+                        self.assertEqual(audio.model_pipeline_id(path),
+                                         f"{audio.PIPELINE_PREFIX}:{digest}")
+                    self.assertEqual(audio.model_pipeline_id(path),
+                                     f"{audio.PIPELINE_PREFIX}:{digest}")
+            finally:
+                audio._DIGESTS.clear()
 
 
 class CatalogueTests(unittest.TestCase):
@@ -108,7 +159,7 @@ class CatalogueTests(unittest.TestCase):
         with open_catalog(self.database, write=True) as conn:
             self.assertEqual(save_results(conn, data), (26, 1, 0, 0))
         progress = []
-        with open_catalog(self.database) as conn, patch("foo_sonic.catalog.SEARCH_BATCH_SIZE", 7):
+        with open_catalog(self.database) as conn, patch("foo_sonic_mert.catalog.SEARCH_BATCH_SIZE", 7):
             conn.execute("BEGIN")
             results = neighbors(conn, unit_vector(), seed.key, 20, report=progress.append)
         self.assertEqual([result.path for result in results], expected[:20])
@@ -135,7 +186,7 @@ class CatalogueTests(unittest.TestCase):
         manifest.write_text("\n".join(str(track.path)
                                       for track in (third, first, missing, seed, second, second, unindexed)),
                             encoding="utf-8")
-        with patch("foo_sonic.catalog.SEARCH_BATCH_SIZE", 2):
+        with patch("foo_sonic_mert.catalog.SEARCH_BATCH_SIZE", 2):
             matches = find_similar(self.database, seed.path, MODEL, 2, candidate_paths=manifest)
         self.assertEqual([Path(match.path) for match in matches], [first.path, second.path])
         manifest.write_text("", encoding="utf-8")
@@ -180,6 +231,24 @@ class CatalogueTests(unittest.TestCase):
             with open_catalog(self.database, write=True):
                 self.fail("Unrelated database accepted")
 
+    def test_catalogue_tracks_the_model_variant(self):
+        int8_digest = next(digest for digest, variant in audio.MODEL_VARIANTS.items()
+                           if variant == "int8")
+        int8_pipeline = f"{audio.PIPELINE_PREFIX}:{int8_digest}"
+        with open_catalog(self.database, write=True, pipeline_id=int8_pipeline) as conn:
+            self.assertEqual(conn.execute("SELECT id FROM pipeline").fetchall(), [(int8_pipeline,)])
+        with open_catalog(self.database) as conn:
+            self.assertEqual(conn.execute("SELECT id FROM pipeline").fetchall(), [(int8_pipeline,)])
+        with self.assertRaisesRegex(ValueError, "Incompatible catalogue"):
+            with open_catalog(self.database, pipeline_id=audio.PIPELINE_ID):
+                self.fail("Catalogue accepted with a different model pipeline.")
+        with open_catalog(self.database) as conn:
+            with patch("foo_sonic_mert.catalog.model_pipeline_id", return_value=int8_pipeline):
+                require_model_pipeline(conn, Path("model.onnx"))
+            with patch("foo_sonic_mert.catalog.model_pipeline_id", return_value=audio.PIPELINE_ID):
+                with self.assertRaisesRegex(ValueError, "Incompatible catalogue"):
+                    require_model_pipeline(conn, Path("model.onnx"))
+
 
 @unittest.skipUnless(
     MODEL.is_file() and shutil.which("ffmpeg") and shutil.which("ffprobe"),
@@ -210,7 +279,7 @@ class IntegrationTests(unittest.TestCase):
             np.testing.assert_allclose(clip, 16000 / 32768, atol=1e-5)
         samples[:, 1] = 8000
         normal_file = write("in-phase.wav")
-        original_mix = read_pcm([decoder.ffmpeg, "-v", "error", "-i", str(normal_file), "-t", "9"])
+        original_mix = read_pcm([decoder.ffmpeg, "-v", "error", "-i", str(normal_file), "-t", str(CLIP_SECONDS)])
         normal = audible_clips(decoder.clips(normal_file))
         self.assertEqual(len(normal), 3)
         for clip in normal:
@@ -218,12 +287,12 @@ class IntegrationTests(unittest.TestCase):
 
     def test_library_bridge_can_create_a_new_index(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
-        database = folder / "Nouveau profil" / "foo_sonic" / "sonic.sqlite3"
+        database = folder / "Nouveau profil" / "foo_sonic_mert" / "sonic.sqlite3"
         track = folder / "Première piste.wav"
         create_wav(track, 440)
         manifest, summary, log = [folder / name for name in ("library.txt", "summary.txt", "backend.log")]
         manifest.write_text(str(track) + "\n", encoding="utf-8")
-        command = [sys.executable, "-X", "utf8", "-m", "foo_sonic.foobar_bridge", "--index"]
+        command = [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert.foobar_bridge", "--index"]
         files = list(map(str, (database, manifest, summary, log)))
         failed = subprocess.run([*command, *files], capture_output=True, timeout=120)
         self.assertEqual(failed.returncode, 1)
@@ -246,7 +315,7 @@ class IntegrationTests(unittest.TestCase):
             create_wav(filename, 220 + number * 100)
         broken.write_bytes(b"invalid MP3")
         initial = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "foo_sonic", "--db", str(database),
+            [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert", "--db", str(database),
              "index", *map(str, (existing, changed, broken, untouched))],
             capture_output=True, timeout=120,
         )
@@ -263,7 +332,7 @@ class IntegrationTests(unittest.TestCase):
         summary = folder / "summary.txt"
         log = folder / "backend.log"
         result = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "foo_sonic.foobar_bridge", "--index",
+            [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert.foobar_bridge", "--index",
              *map(str, (database, manifest, summary, log))],
             capture_output=True, timeout=120,
         )
@@ -296,9 +365,9 @@ class IntegrationTests(unittest.TestCase):
 
         def cli(*args, check=True):
             process = subprocess.run(
-                [sys.executable, "-m", "foo_sonic", "--db", str(folder / "test.sqlite3"),
+                [sys.executable, "-m", "foo_sonic_mert", "--db", str(folder / "test.sqlite3"),
                  "--model", str(MODEL), *map(str, args)],
-                capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+                capture_output=True, encoding="utf-8", errors="replace", timeout=240,
                 env={**os.environ, "PYTHONUTF8": "1"},
             )
             if check:
@@ -309,7 +378,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual((initial["indexed"], initial["failed"]), (25, 1))
         repeat = json.loads(cli("index", tracks).stdout)
         self.assertEqual((repeat["indexed"], repeat["unchanged"], repeat["known_errors"]), (0, 25, 1))
-        self.assertEqual(json.loads(cli("status").stdout), {"indexed": 25, "failed": 1, "silent": 0})
+        self.assertEqual(json.loads(cli("status").stdout), {
+            "indexed": 25, "failed": 1, "silent": 0, "boundaries": 0, "boundaries_missing": 25,
+        })
 
         playlist = folder / "Voisins.m3u8"
         result = json.loads(cli("similar", seed, "--json", "--m3u8", playlist).stdout)
@@ -329,7 +400,7 @@ class IntegrationTests(unittest.TestCase):
 
         shorter, log = folder / "Voisins - 3.m3u8", folder / "search.log"
         bridged = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "foo_sonic.foobar_bridge", "--limit", "3",
+            [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert.foobar_bridge", "--limit", "3",
              *map(str, (folder / "test.sqlite3", seed, shorter, log))],
             capture_output=True, timeout=120,
         )

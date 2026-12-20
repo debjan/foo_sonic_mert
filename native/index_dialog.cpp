@@ -17,6 +17,7 @@ struct DialogState {
     const std::filesystem::path& database;
     const LoadIndexStatus& load;
     const RetryIndex& retry;
+    const BackfillIndex& backfill;
     const CleanIndex& cleanup;
     fb2k::CCoreDarkModeHooks theme;
     modal_dialog_scope modal;
@@ -27,13 +28,15 @@ struct DialogState {
 
 void show_error(HWND window, const char* message) {
     const auto text = pfc::stringcvt::string_wide_from_utf8(message);
-    MessageBoxW(window, text.get_ptr(), L"Foo Sonic", MB_OK | MB_ICONERROR);
+    MessageBoxW(window, text.get_ptr(), L"Foo Sonic MERT", MB_OK | MB_ICONERROR);
 }
 
 void set_busy(HWND window, DialogState& state, bool busy) {
     state.busy = busy;
     EnableWindow(GetDlgItem(window, IDC_INDEX_REFRESH), !busy);
     EnableWindow(GetDlgItem(window, IDC_INDEX_RETRY), !busy && state.status && state.status->failed > 0);
+    EnableWindow(GetDlgItem(window, IDC_INDEX_BACKFILL), !busy && state.status && state.status->exists &&
+        state.status->boundaries_missing > 0);
     EnableWindow(GetDlgItem(window, IDC_INDEX_CLEANUP), !busy && state.status && state.status->exists);
     EnableWindow(GetDlgItem(window, IDC_INDEX_UNINDEXED), !busy && state.status && state.status->pending > 0);
     EnableWindow(GetDlgItem(window, IDCANCEL), !busy);
@@ -60,7 +63,8 @@ void display_status(HWND window, const DialogState& state) {
     if (state.status) {
         const auto& report = *state.status;
         auto catalogue = std::to_wstring(report.indexed) + L" indexed, " + std::to_wstring(report.failed) +
-            L" failed, " + std::to_wstring(report.silent) + L" silent";
+            L" failed, " + std::to_wstring(report.silent) + L" silent, " +
+            std::to_wstring(report.boundaries) + L"/" + std::to_wstring(report.indexed) + L" boundaries";
         if (!report.exists) catalogue = L"No index found at this path";
         SetDlgItemTextW(window, IDC_INDEX_CATALOGUE, catalogue.c_str());
         const auto library = std::to_wstring(report.library_indexed) + L" indexed, " +
@@ -116,6 +120,23 @@ void retry_errors(HWND window, DialogState& state) {
     } catch (const std::exception& error) {
         show_error(window, error.what());
         message = L"Retry interrupted. Completed batches were kept.";
+    }
+    SetDlgItemTextW(window, IDC_INDEX_RETRY_RESULT, message.c_str());
+    refresh_status(window, state);
+}
+
+void backfill_boundaries(HWND window, DialogState& state) {
+    std::wstring message;
+    try {
+        if (const auto summary = state.backfill(window)) {
+            message = std::to_wstring(summary->backfilled) + L" boundary vectors computed, " +
+                std::to_wstring(summary->failed) + L" unavailable or failed";
+        } else {
+            message = L"Boundary backfill stopped. Completed batches were kept.";
+        }
+    } catch (const std::exception& error) {
+        show_error(window, error.what());
+        message = L"Boundary backfill interrupted. Completed batches were kept.";
     }
     SetDlgItemTextW(window, IDC_INDEX_RETRY_RESULT, message.c_str());
     refresh_status(window, state);
@@ -181,12 +202,15 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     const bool refresh = message == load_status_message || (message == WM_COMMAND && command == IDC_INDEX_REFRESH);
     const bool retry = message == WM_COMMAND && command == IDC_INDEX_RETRY && state->status && state->status->failed > 0;
+    const bool backfill = message == WM_COMMAND && command == IDC_INDEX_BACKFILL && state->status &&
+        state->status->exists && state->status->boundaries_missing > 0;
     const bool cleanup = message == WM_COMMAND && command == IDC_INDEX_CLEANUP && state->status && state->status->exists;
     const bool unindexed = message == WM_COMMAND && command == IDC_INDEX_UNINDEXED && state->status &&
         state->status->pending > 0;
-    if (!refresh && !retry && !cleanup && !unindexed) return FALSE;
+    if (!refresh && !retry && !backfill && !cleanup && !unindexed) return FALSE;
     set_busy(window, *state, true);
     if (retry) retry_errors(window, *state);
+    else if (backfill) backfill_boundaries(window, *state);
     else if (cleanup) clean_index(window, *state);
     else if (unindexed) create_unindexed_playlist(window, *state);
     else refresh_status(window, *state);
@@ -197,9 +221,9 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 }
 
 void show_index_status(const std::filesystem::path& database, const LoadIndexStatus& load, const RetryIndex& retry,
-                       const CleanIndex& cleanup) {
+                       const BackfillIndex& backfill, const CleanIndex& cleanup) {
     if (!ModalDialogPrologue()) return;
-    DialogState state{database, load, retry, cleanup};
+    DialogState state{database, load, retry, backfill, cleanup};
     const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_INDEX_STATUS),
         core_api::get_main_window(), dialog_proc, reinterpret_cast<LPARAM>(&state));
     if (state.error) std::rethrow_exception(state.error);

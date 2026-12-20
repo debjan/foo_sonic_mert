@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from foo_sonic.native_audio import NativeDecoder, _opus_output_gain
+from foo_sonic_mert.native_audio import NativeDecoder, _opus_output_gain
 
 
 def ogg_page(packet: bytes) -> bytes:
@@ -48,8 +48,8 @@ class NativeAudioTests(unittest.TestCase):
                 (request.parent / "response.txt").write_text("audio 48000 1", encoding="utf-8")
 
             clip = np.ones(10, dtype=np.float32)
-            with patch("foo_sonic.native_audio.sleep", side_effect=reply), patch(
-                "foo_sonic.native_audio.read_pcm", return_value=clip
+            with patch("foo_sonic_mert.native_audio.sleep", side_effect=reply), patch(
+                "foo_sonic_mert.native_audio.read_pcm", return_value=clip
             ):
                 result, = NativeDecoder(root).clips(path, "ffmpeg")
             self.assertIs(result, clip)

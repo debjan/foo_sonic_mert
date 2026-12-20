@@ -9,6 +9,7 @@ inline constexpr unsigned default_stretch_tracks = 3;
 struct StretchOptions {
     unsigned count;
     bool automatic;
+    bool use_boundaries = true;
     bool operator==(const StretchOptions&) const = default;
 };
 

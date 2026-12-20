@@ -160,6 +160,8 @@ def apply_cleanup(database: Path, output: Path, plan: Path) -> None:
                     """, (key, path, mtime, size, row_id, kind == "error"))
                 removed += cursor.rowcount
                 retained += 1 - cursor.rowcount
+                if cursor.rowcount:
+                    conn.execute("DELETE FROM track_tags WHERE path_key = ?", (key,))
             else:
                 retained += 1
             now = monotonic()
