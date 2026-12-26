@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from foo_sonic_mert.audio import DIMENSIONS, MODEL_LAYERS, SAMPLE_RATE, verify_model
+from foo_sonic.audio import DIMENSIONS, MODEL_LAYERS, SAMPLE_RATE, verify_model
 
 VARIANTS = ("int8", "fp16")
 

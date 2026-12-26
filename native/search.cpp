@@ -141,7 +141,7 @@ void run_backend(const fs::path& python, const fs::path& root, const fs::path& d
                  const std::function<void()>& guard,
                  const std::vector<std::wstring>& options = {}, const NativeDecode& decode = {}) {
     guard();
-    std::wstring command = quote_argument(python.native()) + L" -X utf8 -m foo_sonic_mert.foobar_bridge";
+    std::wstring command = quote_argument(python.native()) + L" -X utf8 -m foo_sonic.foobar_bridge";
     for (const auto& option : options) command += L" " + quote_argument(option);
     if (decode) {
         fs::create_directory(files.decode);

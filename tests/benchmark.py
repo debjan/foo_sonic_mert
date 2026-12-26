@@ -9,8 +9,8 @@ from time import perf_counter
 
 import numpy as np
 
-from foo_sonic_mert.audio import DIMENSIONS
-from foo_sonic_mert.catalog import neighbors, open_catalog
+from foo_sonic.audio import DIMENSIONS
+from foo_sonic.catalog import neighbors, open_catalog
 
 
 def main():

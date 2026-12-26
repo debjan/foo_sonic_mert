@@ -1,18 +1,20 @@
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from foo_sonic_mert.audio import DIMENSIONS
-from foo_sonic_mert.catalog import (
+from foo_sonic.__main__ import find_similar
+from foo_sonic.audio import DIMENSIONS
+from foo_sonic.catalog import (
     Neighbor, Track, lookup_calibration, open_catalog, refresh_calibration, save_results,
 )
-from foo_sonic_mert.discovery import (
-    DEFAULT_THRESHOLDS, Recording, RecordingReader, Thresholds, canonical_title, load_thresholds,
-    recording_from_probe, same_recording, save_recordings, select_discovery, song_key, thresholds_from,
-    varied_order,
+from foo_sonic.discovery import (
+    DEFAULT_THRESHOLDS, Recording, RecordingReader, Thresholds, canonical_title, catalog_mean, load_thresholds,
+    recording_from_probe, same_recording, save_recordings, select_discovery, shortlist_depth, song_key,
+    stratified_shortlist, thresholds_from, varied_order,
 )
 
 
@@ -34,8 +36,8 @@ class DiscoveryTests(unittest.TestCase):
         }
         vector = np.array([1.0, 0.0])
         candidates = [(Neighbor(name, 1.0), vector) for name in files if name != "seed"]
-        with (patch("foo_sonic_mert.discovery.decoder_binary", return_value="ffprobe"),
-              patch("foo_sonic_mert.discovery.read_recording", side_effect=lambda path, _: files[path.name])):
+        with (patch("foo_sonic.discovery.decoder_binary", return_value="ffprobe"),
+              patch("foo_sonic.discovery.read_recording", side_effect=lambda path, _: files[path.name])):
             actual = select_discovery(Path("seed"), vector, candidates)
         self.assertEqual([match.path for match in actual],
                          ["live", "remix", "beta", "different_album", "unlabelled_one", "unlabelled_two"])
@@ -52,11 +54,81 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(recording.duration, 180.4)
         self.assertEqual(str(recording.musicbrainz_id), "45ae7584-793d-4636-8a0b-3d66f095927d")
 
+    def test_stratified_shortlist_spans_rank_bands_within_the_pool_budget(self):
+        ranked = [Neighbor(f"rank {rank}", 1 - rank / 10000) for rank in range(2500)]
+        shortlist = stratified_shortlist(iter(ranked))
+        self.assertEqual(shortlist, stratified_shortlist(ranked))
+        ranks = [int(match.path.split()[1]) for match in shortlist]
+        self.assertEqual(len(ranks), 200)
+        self.assertEqual(len(set(ranks)), 200)
+        self.assertEqual((sum(rank < 40 for rank in ranks),
+                          sum(40 <= rank < 400 for rank in ranks),
+                          sum(400 <= rank < 2000 for rank in ranks)), (40, 60, 100))
+        self.assertEqual(sorted(rank for rank in ranks if rank < 40), list(range(40)))
+        first_pool = ranks[:32]
+        self.assertEqual((sum(rank < 40 for rank in first_pool),
+                          sum(40 <= rank < 400 for rank in first_pool),
+                          sum(400 <= rank < 2000 for rank in first_pool)), (8, 9, 15))
+        self.assertLess(min(rank for rank in first_pool if rank >= 400), 450)
+        self.assertGreater(max(first_pool), 1800)
+        self.assertEqual(shortlist_depth(), 2000)
+
+    def test_stratified_shortlist_scales_with_limit_and_tolerates_short_rankings(self):
+        ranked = [Neighbor(f"rank {rank}", 1 - rank / 20000) for rank in range(11000)]
+        ranks = [int(match.path.split()[1]) for match in stratified_shortlist(ranked, limit=100)]
+        self.assertEqual(len(ranks), 1000)
+        self.assertEqual((sum(rank < 200 for rank in ranks),
+                          sum(200 <= rank < 2000 for rank in ranks),
+                          sum(2000 <= rank < 10000 for rank in ranks)), (200, 300, 500))
+        self.assertEqual(sorted(rank for rank in ranks if rank < 200), list(range(200)))
+        self.assertEqual(shortlist_depth(100), 10000)
+        available = [Neighbor(f"only {rank}", 1.0) for rank in range(25)]
+        self.assertEqual(stratified_shortlist(available), available)
+        self.assertEqual(stratified_shortlist([]), [])
+
+    def test_discover_search_wires_stratified_shortlist_in_both_branches(self):
+        ranked = [Neighbor(f"rank {rank}", 1 - rank / 3000) for rank in range(2500)]
+        vector = np.array([1.0, 0.0])
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "seed.wav"
+            source.write_bytes(b"seed")
+            seed = Track.read(source.absolute())
+            cached = (seed.mtime_ns, seed.size, vector.tobytes(), None)
+            connection = MagicMock()
+            for branch in ("ranked", "filtered"):
+                captured = []
+                with (
+                    patch("foo_sonic.__main__.open_catalog", return_value=nullcontext(connection)),
+                    patch("foo_sonic.__main__.lookup", return_value=cached),
+                    patch("foo_sonic.__main__.neighbors", return_value=ranked) as near,
+                    patch("foo_sonic.__main__.load_similarity_paths"),
+                    patch("foo_sonic.__main__.ranked_neighbors", return_value=iter(ranked)),
+                    patch("foo_sonic.__main__.with_embeddings",
+                          side_effect=lambda conn, matches: ((match, vector) for match in matches)),
+                    patch("foo_sonic.__main__.select_discovery",
+                          side_effect=lambda _source, _query, candidates, **kwargs: [
+                              captured.append(match) or match for match, _ in candidates
+                          ]),
+                ):
+                    matches = find_similar(
+                        Path("unused.sqlite3"), source, Path("unused.onnx"), 20, discover=True,
+                        candidate_paths=Path("manifest.txt") if branch == "filtered" else None,
+                    )
+                shortlist = [int(match.path.split()[1]) for match in captured]
+                self.assertEqual(len(shortlist), 200)
+                self.assertEqual(shortlist[:32], [
+                    int(match.path.split()[1]) for match in stratified_shortlist(ranked)[:32]
+                ])
+                self.assertIn(max(shortlist), range(1800, 2000))
+                self.assertEqual([match.path for match in matches], [match.path for match in captured])
+                if branch == "ranked":
+                    self.assertEqual(near.call_args.args[3], shortlist_depth(20))
+
     def test_results_respect_the_requested_limit_in_score_order(self):
         vector = np.array([1.0, 0.0])
         candidates = [(Neighbor(f"track {i}", 1 - i / 100), vector) for i in range(35)]
-        with (patch("foo_sonic_mert.discovery.decoder_binary", return_value="ffprobe"),
-              patch("foo_sonic_mert.discovery.read_recording", return_value=Recording())):
+        with (patch("foo_sonic.discovery.decoder_binary", return_value="ffprobe"),
+              patch("foo_sonic.discovery.read_recording", return_value=Recording())):
             actual = select_discovery(Path("seed"), vector, candidates)
             fewer = select_discovery(Path("seed"), vector, candidates, limit=3)
             more = select_discovery(Path("seed"), vector, candidates, limit=30)
@@ -75,6 +147,59 @@ class DiscoveryTests(unittest.TestCase):
                          ["near0", "far0", "far2", "far4"])
         self.assertEqual([match.path for match in varied_order(pool, 9)],
                          ["near0", "near1", "near2", "far0", "far1", "far2", "far3", "far4", "far5"])
+
+    def test_varied_order_centers_diversity_without_changing_relevance(self):
+        mean = np.array([0.95, 0.0, 0.0], dtype=np.float32)
+        vectors = []
+        for residual in ((0.20, 0.0), (0.19, 0.0), (0.0, 0.20), (0.0, 0.19)):
+            vector = np.array([0.95, residual[0], residual[1]], dtype=np.float32)
+            vectors.append(vector / np.linalg.norm(vector))
+        pool = [(Neighbor(f"track{index}", float(vectors[0] @ vector)), vector)
+                for index, vector in enumerate(vectors)]
+        self.assertEqual([match.path for match in varied_order(pool, 2)],
+                         ["track0", "track1"])
+        self.assertEqual([match.path for match in varied_order(pool, 2, mean=mean)],
+                         ["track0", "track2"])
+
+    def test_catalog_mean_separates_clusters_in_discovery(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "centered.sqlite3"
+        results = []
+        angles = np.linspace(-0.6, 0.6, 64)
+        for index, angle in enumerate(angles):
+            path = folder / f"catalog_{index:03d}.wav"
+            path.write_bytes(b"audio")
+            vector = np.zeros(DIMENSIONS, dtype="<f4")
+            vector[0] = 0.95
+            vector[1] = 0.30 * np.cos(angle)
+            vector[2] = 0.30 * np.sin(angle)
+            vector /= np.linalg.norm(vector)
+            results.append((Track.read(path), vector.tobytes(), None))
+        with open_catalog(database, write=True) as conn:
+            save_results(conn, results)
+        mean = catalog_mean(database)
+        self.assertIsNotNone(mean)
+        self.assertGreater(float(mean[0]), 0.8)
+        self.assertIsNone(catalog_mean(None))
+        self.assertIsNone(catalog_mean(folder / "missing.sqlite3"))
+
+        vectors = []
+        for residual in ((0.20, 0.0), (0.19, 0.0), (0.0, 0.20), (0.0, 0.19)):
+            vector = np.zeros(DIMENSIONS, dtype=np.float32)
+            vector[:3] = [0.95, residual[0], residual[1]]
+            vectors.append(vector / np.linalg.norm(vector))
+        candidates = [(Neighbor(f"track{index}", float(vectors[0] @ vector)), vector)
+                      for index, vector in enumerate(vectors)]
+        records = {f"track{index}": Recording(f"artist{index}", f"title{index}", f"album{index}", duration=180)
+                   for index in range(len(vectors))}
+        records["seed"] = Recording(title="seed")
+        with (patch("foo_sonic.discovery.decoder_binary", return_value="ffprobe"),
+              patch("foo_sonic.discovery.read_recording",
+                    side_effect=lambda path, _: records[path.name])):
+            raw = select_discovery(Path("seed"), vectors[0], candidates, limit=2)
+            centered = select_discovery(Path("seed"), vectors[0], candidates, limit=2, database=database)
+        self.assertEqual([match.path for match in raw], ["track0", "track1"])
+        self.assertEqual([match.path for match in centered], ["track0", "track2"])
 
     def test_recording_reader_reuses_cached_tags_and_refreshes_changed_files(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -145,8 +270,8 @@ class DiscoveryTests(unittest.TestCase):
         }
         vector = np.array([1.0, 0.0])
         candidates = [(Neighbor(name, 1.0), vector) for name in files if name != "seed"]
-        with (patch("foo_sonic_mert.discovery.decoder_binary", return_value="ffprobe"),
-              patch("foo_sonic_mert.discovery.read_recording", side_effect=lambda path, _: files[path.name])):
+        with (patch("foo_sonic.discovery.decoder_binary", return_value="ffprobe"),
+              patch("foo_sonic.discovery.read_recording", side_effect=lambda path, _: files[path.name])):
             actual = select_discovery(Path("seed"), vector, candidates)
         self.assertEqual([match.path for match in actual], ["other"])
 
@@ -198,7 +323,7 @@ class DiscoveryTests(unittest.TestCase):
         }
         vector = np.array([1.0, 0.0])
         ranked = ((Neighbor(name, 1.0), vector) for name in records if name != "seed")
-        with (patch("foo_sonic_mert.discovery.decoder_binary", return_value="ffprobe"),
-              patch("foo_sonic_mert.discovery.read_recording", side_effect=lambda path, _: records[path.name])):
+        with (patch("foo_sonic.discovery.decoder_binary", return_value="ffprobe"),
+              patch("foo_sonic.discovery.read_recording", side_effect=lambda path, _: records[path.name])):
             matches = select_discovery(Path("seed"), vector, ranked, limit=4, fill=True)
         self.assertEqual([match.path for match in matches], ["first", "diverse", "second", "third"])

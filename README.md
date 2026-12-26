@@ -44,11 +44,11 @@ Enable **Calculate boundary vectors** under **Preferences -> Advanced -> Tools -
 From a development checkout:
 
 ```powershell
-uv run python -m foo_sonic_mert --help
-uv run python -m foo_sonic_mert status
-uv run python -m foo_sonic_mert --db {db-path} index 'D:\Music' --workers 4
-uv run python -m foo_sonic_mert --db {db-path} backfill-boundaries --workers 4
-uv run python -m foo_sonic_mert --db {db-path} similar 'D:\Music\track.flac' --limit 5 --json
+uv run python -m foo_sonic --help
+uv run python -m foo_sonic status
+uv run python -m foo_sonic --db {db-path} index 'D:\Music' --workers 4
+uv run python -m foo_sonic --db {db-path} backfill-boundaries --workers 4
+uv run python -m foo_sonic --db {db-path} similar 'D:\Music\track.flac' --limit 5 --json
 ```
 
 `index` scans files and directories recursively; pass `--boundaries` to compute journey boundary vectors during the same pass. `backfill-boundaries` computes missing start/end vectors for already indexed tracks without re-embedding them. `status` reports catalog coverage, errors and boundary backfill progress. `similar` returns the nearest indexed tracks; use `--discover` for results varied across artists, albums and sound.

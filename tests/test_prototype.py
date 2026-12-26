@@ -13,14 +13,14 @@ from unittest.mock import patch
 
 import numpy as np
 
-from foo_sonic_mert import audio
-from foo_sonic_mert.__main__ import find_similar
-from foo_sonic_mert.audio import (
+from foo_sonic import audio
+from foo_sonic.__main__ import find_similar
+from foo_sonic.audio import (
     CLIP_SECONDS, DEFAULT_MODEL, DIMENSIONS, MIN_SAMPLES, SAMPLE_RATE, Decoder, TrackError,
     analysis_ranges, audible_clips, boundary_ranges, clip_ranges, normalize_waveform, read_pcm,
     SilentTrack, verify_model, wave_batch,
 )
-from foo_sonic_mert.catalog import (
+from foo_sonic.catalog import (
     Track, index, lookup, neighbors, open_catalog, require_model_pipeline, save_results,
 )
 
@@ -60,8 +60,8 @@ class AudioTests(unittest.TestCase):
                 return bytes(len(samples))
             raise TrackError("Header missing")
 
-        with patch("foo_sonic_mert.audio.shutil.which", side_effect=lambda name: name):
-            with patch("foo_sonic_mert.audio.run_decoder", side_effect=decode) as run:
+        with patch("foo_sonic.audio.shutil.which", side_effect=lambda name: name):
+            with patch("foo_sonic.audio.run_decoder", side_effect=decode) as run:
                 clips = Decoder().clips(path)
         self.assertEqual(run.call_count, 5)
         self.assertEqual(len(clips), 1)
@@ -159,7 +159,7 @@ class CatalogueTests(unittest.TestCase):
         with open_catalog(self.database, write=True) as conn:
             self.assertEqual(save_results(conn, data), (26, 1, 0, 0))
         progress = []
-        with open_catalog(self.database) as conn, patch("foo_sonic_mert.catalog.SEARCH_BATCH_SIZE", 7):
+        with open_catalog(self.database) as conn, patch("foo_sonic.catalog.SEARCH_BATCH_SIZE", 7):
             conn.execute("BEGIN")
             results = neighbors(conn, unit_vector(), seed.key, 20, report=progress.append)
         self.assertEqual([result.path for result in results], expected[:20])
@@ -186,7 +186,7 @@ class CatalogueTests(unittest.TestCase):
         manifest.write_text("\n".join(str(track.path)
                                       for track in (third, first, missing, seed, second, second, unindexed)),
                             encoding="utf-8")
-        with patch("foo_sonic_mert.catalog.SEARCH_BATCH_SIZE", 2):
+        with patch("foo_sonic.catalog.SEARCH_BATCH_SIZE", 2):
             matches = find_similar(self.database, seed.path, MODEL, 2, candidate_paths=manifest)
         self.assertEqual([Path(match.path) for match in matches], [first.path, second.path])
         manifest.write_text("", encoding="utf-8")
@@ -243,9 +243,9 @@ class CatalogueTests(unittest.TestCase):
             with open_catalog(self.database, pipeline_id=audio.PIPELINE_ID):
                 self.fail("Catalogue accepted with a different model pipeline.")
         with open_catalog(self.database) as conn:
-            with patch("foo_sonic_mert.catalog.model_pipeline_id", return_value=int8_pipeline):
+            with patch("foo_sonic.catalog.model_pipeline_id", return_value=int8_pipeline):
                 require_model_pipeline(conn, Path("model.onnx"))
-            with patch("foo_sonic_mert.catalog.model_pipeline_id", return_value=audio.PIPELINE_ID):
+            with patch("foo_sonic.catalog.model_pipeline_id", return_value=audio.PIPELINE_ID):
                 with self.assertRaisesRegex(ValueError, "Incompatible catalogue"):
                     require_model_pipeline(conn, Path("model.onnx"))
 
@@ -292,7 +292,7 @@ class IntegrationTests(unittest.TestCase):
         create_wav(track, 440)
         manifest, summary, log = [folder / name for name in ("library.txt", "summary.txt", "backend.log")]
         manifest.write_text(str(track) + "\n", encoding="utf-8")
-        command = [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert.foobar_bridge", "--index"]
+        command = [sys.executable, "-X", "utf8", "-m", "foo_sonic.foobar_bridge", "--index"]
         files = list(map(str, (database, manifest, summary, log)))
         failed = subprocess.run([*command, *files], capture_output=True, timeout=120)
         self.assertEqual(failed.returncode, 1)
@@ -315,7 +315,7 @@ class IntegrationTests(unittest.TestCase):
             create_wav(filename, 220 + number * 100)
         broken.write_bytes(b"invalid MP3")
         initial = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert", "--db", str(database),
+            [sys.executable, "-X", "utf8", "-m", "foo_sonic", "--db", str(database),
              "index", *map(str, (existing, changed, broken, untouched))],
             capture_output=True, timeout=120,
         )
@@ -332,7 +332,7 @@ class IntegrationTests(unittest.TestCase):
         summary = folder / "summary.txt"
         log = folder / "backend.log"
         result = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert.foobar_bridge", "--index",
+            [sys.executable, "-X", "utf8", "-m", "foo_sonic.foobar_bridge", "--index",
              *map(str, (database, manifest, summary, log))],
             capture_output=True, timeout=120,
         )
@@ -365,7 +365,7 @@ class IntegrationTests(unittest.TestCase):
 
         def cli(*args, check=True):
             process = subprocess.run(
-                [sys.executable, "-m", "foo_sonic_mert", "--db", str(folder / "test.sqlite3"),
+                [sys.executable, "-m", "foo_sonic", "--db", str(folder / "test.sqlite3"),
                  "--model", str(MODEL), *map(str, args)],
                 capture_output=True, encoding="utf-8", errors="replace", timeout=240,
                 env={**os.environ, "PYTHONUTF8": "1"},
@@ -400,7 +400,7 @@ class IntegrationTests(unittest.TestCase):
 
         shorter, log = folder / "Voisins - 3.m3u8", folder / "search.log"
         bridged = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "foo_sonic_mert.foobar_bridge", "--limit", "3",
+            [sys.executable, "-X", "utf8", "-m", "foo_sonic.foobar_bridge", "--limit", "3",
              *map(str, (folder / "test.sqlite3", seed, shorter, log))],
             capture_output=True, timeout=120,
         )

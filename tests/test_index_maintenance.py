@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from foo_sonic_mert.audio import DIMENSIONS, SilentTrack, TrackError
-from foo_sonic_mert.catalog import Track, catalogue_counts, index_paths, lookup, open_catalog, save_results
-from foo_sonic_mert.foobar_bridge import index_status, main, retry_failed
+from foo_sonic.audio import DIMENSIONS, SilentTrack, TrackError
+from foo_sonic.catalog import Track, catalogue_counts, index_paths, lookup, open_catalog, save_results
+from foo_sonic.foobar_bridge import index_status, main, retry_failed
 
 
 class IndexMaintenanceTests(unittest.TestCase):
@@ -28,8 +28,8 @@ class IndexMaintenanceTests(unittest.TestCase):
         manifest = self.root / "library.txt"
         manifest.write_text(f"{new.path}\n{failed.path}\n", encoding="utf-8")
         log = self.root / "backend.log"
-        with patch("foo_sonic_mert.audio.Embedder") as embedder, patch(
-            "foo_sonic_mert.catalog.index_paths", wraps=index_paths,
+        with patch("foo_sonic.audio.Embedder") as embedder, patch(
+            "foo_sonic.catalog.index_paths", wraps=index_paths,
         ) as run:
             embedder.return_value.embed.return_value = self.vector
             embedder.return_value.provider = "CUDAExecutionProvider"
@@ -102,7 +102,7 @@ class IndexMaintenanceTests(unittest.TestCase):
             return self.vector
 
         output = self.root / "retry.txt"
-        with patch("foo_sonic_mert.audio.Embedder") as model:
+        with patch("foo_sonic.audio.Embedder") as model:
             model.return_value.embed.side_effect = embed
             retry_failed(self.database, output)
             self.assertCountEqual([call.args[0] for call in model.return_value.embed.call_args_list],
@@ -125,7 +125,7 @@ class IndexMaintenanceTests(unittest.TestCase):
             self.assertIsNone(lookup(conn, unrelated.key))
 
     def test_bridge_index_computes_boundaries_when_enabled(self):
-        from foo_sonic_mert.catalog import encode_boundaries, lookup_boundaries
+        from foo_sonic.catalog import encode_boundaries, lookup_boundaries
 
         existing = self.track("existing.wav")
         new = self.track("new.wav")
@@ -138,7 +138,7 @@ class IndexMaintenanceTests(unittest.TestCase):
         log = self.root / "boundaries-index.log"
         args = ["foobar_bridge", "--index", "--boundaries", "--workers", "2", str(self.database),
                 str(manifest), str(output), str(log)]
-        with patch("foo_sonic_mert.audio.Embedder") as model, patch("sys.argv", args):
+        with patch("foo_sonic.audio.Embedder") as model, patch("sys.argv", args):
             model.return_value.embed.return_value = self.vector
             model.return_value.embed_boundaries.return_value = (edge, edge)
             model.return_value.embed_with_boundaries.return_value = (self.vector, edge, edge)
@@ -152,7 +152,7 @@ class IndexMaintenanceTests(unittest.TestCase):
                                  expected)
 
     def test_bridge_backfills_missing_boundaries(self):
-        from foo_sonic_mert.catalog import encode_boundaries, lookup_boundaries
+        from foo_sonic.catalog import encode_boundaries, lookup_boundaries
         track = self.track("boundary.wav")
         with open_catalog(self.database, write=True) as conn:
             save_results(conn, [(track, self.vector.tobytes(), None)])
@@ -161,8 +161,8 @@ class IndexMaintenanceTests(unittest.TestCase):
         log = self.root / "backfill.log"
         args = ["foobar_bridge", "--backfill-boundaries", str(self.database),
                 str(self.root / "unused-input.txt"), str(output), str(log)]
-        with (patch("foo_sonic_mert.audio.Embedder") as model,
-              patch("foo_sonic_mert.catalog.require_model_pipeline"),
+        with (patch("foo_sonic.audio.Embedder") as model,
+              patch("foo_sonic.catalog.require_model_pipeline"),
               patch("sys.argv", args)):
             model.return_value.embed_boundaries.return_value = (edge, edge)
             model.return_value.provider = "CPUExecutionProvider"
@@ -177,7 +177,7 @@ class IndexMaintenanceTests(unittest.TestCase):
         with open_catalog(self.database, write=True) as conn:
             save_results(conn, [(track, None, "old error")])
         output = self.root / "retry.txt"
-        with patch("foo_sonic_mert.audio.Embedder") as model:
+        with patch("foo_sonic.audio.Embedder") as model:
             model.return_value.embed.side_effect = SilentTrack()
             retry_failed(self.database, output)
             self.assertEqual(output.read_text(encoding="ascii").strip(), "1 0 0 0 0 1")

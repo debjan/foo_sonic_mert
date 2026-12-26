@@ -174,8 +174,8 @@ def build(sdk: Path, crt: Path) -> None:
                 archive.write(crt / runtime, f"python/{runtime}")
             for wheel in wheels:
                 add_zip_members(archive, wheel, wheel_destination)
-            for module in sorted((ROOT / "foo_sonic_mert").glob("*.py")):
-                archive.write(module, f"foo_sonic_mert/{module.name}")
+            for module in sorted((ROOT / "foo_sonic").glob("*.py")):
+                archive.write(module, f"foo_sonic/{module.name}")
             add_zip_members(archive, inputs[FFMPEG], ffmpeg_destination)
             with tarfile.open(inputs[FFMPEG_SOURCE]) as source:
                 license_file = next(member for member in source if member.name.endswith("/COPYING.GPLv3"))

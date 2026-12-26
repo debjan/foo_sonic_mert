@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from foo_sonic_mert.audio import (
+from foo_sonic.audio import (
     CUDA_ERROR_MESSAGE,
     CUDA_MIN_COMPUTE_CAPABILITY,
     DEVICES,

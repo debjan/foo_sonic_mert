@@ -4,8 +4,9 @@ from collections import Counter
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from itertools import batched
+from itertools import batched, islice
 import json
+from math import isqrt
 from pathlib import Path
 import re
 import sqlite3
@@ -20,9 +21,13 @@ from .audio import decoder_binary, duration_from_probe
 from .catalog import Neighbor, has_tag_cache, lookup_calibration, lookup_tags, open_catalog, path_key
 
 
-CANDIDATE_LIMIT = 1000
 TRACK_LIMIT = 20
 MAX_TRACK_LIMIT = 100
+# Ranked bands scale with the requested limit: at limit 20, keep 40 from ranks 0-40,
+# 60 sampled from ranks 40-400 and 100 sampled from ranks 400-2000.
+SHORTLIST_SCALE = 20
+SHORTLIST_BANDS = ((0, 2, 2), (2, 20, 3), (20, 100, 5))
+BAND_SCHEDULE = (0, 0, 1, 1, 1, 2, 2, 2, 2, 2)
 ARTIST_LIMIT = 2
 ALBUM_LIMIT = 1
 TAG_BATCH_SIZE = 24
@@ -309,12 +314,92 @@ def same_recording(left: Recording, left_vector: np.ndarray, right: Recording, r
     return float(left_vector @ right_vector) >= threshold
 
 
+def shortlist_depth(limit: int = TRACK_LIMIT) -> int:
+    scale = max(SHORTLIST_SCALE, limit)
+    return max(end for _, end, _ in SHORTLIST_BANDS) * scale
+
+
+def _shortlist_bands(limit: int) -> list[tuple[int, int, int]]:
+    scale = max(SHORTLIST_SCALE, limit)
+    return [(start * scale, end * scale, count * scale) for start, end, count in SHORTLIST_BANDS]
+
+
+def _sampled_ranks(start: int, end: int, count: int) -> list[int]:
+    span = end - start
+    count = min(count, span)
+    return [start + ((2 * index + 1) * span) // (2 * count) for index in range(count)]
+
+
+def _spread_order(values: list[int]) -> list[int]:
+    stride = isqrt(len(values))
+    if stride <= 1:
+        return values
+    return [values[index] for offset in range(stride) for index in range(offset, len(values), stride)]
+
+
+def stratified_shortlist(ranked: Iterable[Neighbor], limit: int = TRACK_LIMIT) -> list[Neighbor]:
+    """Pick score bands from a ranked stream and interleave them for bounded selection.
+
+    The top band keeps its nearest ranks; the middle and tail bands sample the whole
+    range and are emitted in stride order so early tag-budget cuts still explore deep.
+    """
+    bands = _shortlist_bands(limit)
+    selected = []
+    for index, (start, end, count) in enumerate(bands):
+        ranks = _sampled_ranks(start, end, count)
+        selected.append(ranks if index == 0 else _spread_order(ranks))
+    wanted = {rank for ranks in selected for rank in ranks}
+    picked = {}
+    for rank, neighbor in enumerate(islice(ranked, max(wanted) + 1)):
+        if rank in wanted:
+            picked[rank] = neighbor
+    queues = [[picked[rank] for rank in ranks if rank in picked] for ranks in selected]
+    positions = [0, 0, 0]
+    result = []
+    remaining = sum(len(queue) for queue in queues)
+    while remaining:
+        for band in BAND_SCHEDULE:
+            if positions[band] < len(queues[band]):
+                result.append(queues[band][positions[band]])
+                positions[band] += 1
+                remaining -= 1
+    return result
+
+
+def catalog_mean(database: Path | None) -> np.ndarray | None:
+    """Estimate the catalog's dominant embedding direction for centered diversity."""
+    if database is None:
+        return None
+    try:
+        from .journey import estimate_centering
+
+        conn = sqlite3.connect(
+            database.absolute().as_uri() + "?mode=ro", uri=True, timeout=5,
+        )
+        try:
+            space = estimate_centering(conn)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    return None if space is None else space.mean
+
+
 def varied_order(pool: list[tuple[Neighbor, np.ndarray]], limit: int,
-                 diversity_weight: float = DIVERSITY_WEIGHT) -> list[Neighbor]:
-    """Reorder and truncate an eligible pool with maximal marginal relevance."""
+                 diversity_weight: float = DIVERSITY_WEIGHT, *,
+                 mean: np.ndarray | None = None) -> list[Neighbor]:
+    """Reorder and truncate an eligible pool with maximal marginal relevance.
+
+    When a catalog mean is supplied, diversity is measured on centered embeddings so
+    the shared catalog direction does not hide sonic differences between candidates.
+    """
     if len(pool) <= limit:
         return [match for match, _ in pool]
     vectors = np.stack([vector for _, vector in pool])
+    if mean is not None:
+        centered = vectors.astype(np.float32) - mean
+        norms = np.linalg.norm(centered, axis=1, keepdims=True)
+        vectors = (centered / np.where(norms > 1e-6, norms, 1.0)).astype(np.float32, copy=False)
     scores = np.fromiter((match.score for match, _ in pool), dtype=np.float64, count=len(pool))
     similarities = vectors @ vectors.T
     available = np.ones(len(pool), dtype=bool)
@@ -334,21 +419,26 @@ def select_discovery(source: Path, source_vector: np.ndarray,
                      candidates: Iterable[tuple[Neighbor, np.ndarray]], *, limit: int = TRACK_LIMIT,
                      fill: bool = False, database: Path | None = None,
                      pending: dict | None = None,
-                     thresholds: Thresholds | None = None) -> list[Neighbor]:
+                     thresholds: Thresholds | None = None,
+                     mean: np.ndarray | None = None) -> list[Neighbor]:
     if not (ffprobe := decoder_binary("ffprobe")):
         raise ValueError("Discovery requires FFprobe to read artist and album tags.")
     if thresholds is None:
         thresholds = load_thresholds(database)
+    if mean is None:
+        mean = catalog_mean(database)
     read = RecordingReader(lambda path, probe_duration=False: read_recording(path, ffprobe), database, pending)
     try:
-        return _select(read, source, source_vector, candidates, limit=limit, fill=fill, thresholds=thresholds)
+        return _select(read, source, source_vector, candidates, limit=limit, fill=fill,
+                       thresholds=thresholds, mean=mean)
     finally:
         read.close()
 
 
 def _select(read, source: Path, source_vector: np.ndarray,
             candidates: Iterable[tuple[Neighbor, np.ndarray]], *, limit: int, fill: bool,
-            thresholds: Thresholds = DEFAULT_THRESHOLDS) -> list[Neighbor]:
+            thresholds: Thresholds = DEFAULT_THRESHOLDS,
+            mean: np.ndarray | None = None) -> list[Neighbor]:
     artists, albums = Counter(), Counter()
     pool, reserve, seen = [], [], []
     seed = read(source)
@@ -383,5 +473,5 @@ def _select(read, source: Path, source_vector: np.ndarray,
                     break
             if len(pool) >= pool_limit:
                 break
-    result = varied_order(pool, limit, thresholds.diversity_weight)
+    result = varied_order(pool, limit, thresholds.diversity_weight, mean=mean)
     return result + reserve[:limit - len(result)]

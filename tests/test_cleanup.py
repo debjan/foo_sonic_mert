@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from foo_sonic_mert.audio import DIMENSIONS, SilentTrack
-from foo_sonic_mert.catalog import Track, catalogue_counts, lookup, open_catalog, save_results
-from foo_sonic_mert.cleanup import apply_cleanup, preview_cleanup
+from foo_sonic.audio import DIMENSIONS, SilentTrack
+from foo_sonic.catalog import Track, catalogue_counts, lookup, open_catalog, save_results
+from foo_sonic.cleanup import apply_cleanup, preview_cleanup
 
 
 class CleanupTests(unittest.TestCase):
@@ -70,7 +70,7 @@ class CleanupTests(unittest.TestCase):
         lost.path.unlink()
         preview_cleanup(self.database, self.summary, self.plan)
         self.assertEqual(self.summary.read_text().split(), ["2", "1", "0"])
-        with patch("foo_sonic_mert.cleanup.local_drive", return_value=False):
+        with patch("foo_sonic.cleanup.local_drive", return_value=False):
             apply_cleanup(self.database, self.result, self.plan)
         self.assertEqual(self.result.read_text().split(), ["0", "1"])
         with open_catalog(self.database) as db:

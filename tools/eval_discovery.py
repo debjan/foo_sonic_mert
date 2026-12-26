@@ -25,9 +25,9 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from foo_sonic_mert.audio import DEFAULT_MODEL, Embedder, MODEL_LAYERS, unit_vector
-from foo_sonic_mert.catalog import open_catalog, sample_embeddings
-from foo_sonic_mert.discovery import (
+from foo_sonic.audio import DEFAULT_MODEL, Embedder, MODEL_LAYERS, unit_vector
+from foo_sonic.catalog import open_catalog, sample_embeddings
+from foo_sonic.discovery import (
     ALBUM_LIMIT, ARTIST_LIMIT, DEFAULT_THRESHOLDS, canonical_title, recording_from_row, song_key,
     thresholds_from,
 )
@@ -120,8 +120,8 @@ def at_threshold(positive, negative, threshold):
 
 
 def diversity_report(tracks, seed_limit=20, cutoffs=(0.0, 0.25, 0.5, 0.75, 1.0)):
-    from foo_sonic_mert.discovery import varied_order
-    from foo_sonic_mert.catalog import Neighbor
+    from foo_sonic.discovery import varied_order
+    from foo_sonic.catalog import Neighbor
 
     vectors = np.stack([vector for _, vector, _, _ in tracks])
     seeds = range(min(seed_limit, len(tracks)))

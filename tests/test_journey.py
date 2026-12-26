@@ -6,13 +6,13 @@ from unittest.mock import patch
 
 import numpy as np
 
-from foo_sonic_mert.audio import DIMENSIONS
-from foo_sonic_mert.catalog import (
+from foo_sonic.audio import DIMENSIONS
+from foo_sonic.catalog import (
     Track, backfill_boundaries, encode_boundaries, index_paths, lookup_boundaries, open_catalog,
     save_results,
 )
-from foo_sonic_mert.foobar_bridge import journey_plan
-from foo_sonic_mert.journey import (
+from foo_sonic.foobar_bridge import journey_plan
+from foo_sonic.journey import (
     MIN_CENTER_SAMPLES, audio_tags, auto_route, center_vectors, decode_boundaries, estimate_centering,
     find_journey, plan_journey, save_boundaries, song_key,
 )
@@ -32,7 +32,7 @@ class JourneyTests(unittest.TestCase):
             results.append((Track.read(path), vector.tobytes(), None))
         with open_catalog(self.database, write=True) as conn:
             save_results(conn, results)
-        self.enterContext(patch("foo_sonic_mert.journey.decoder_binary", return_value=None))
+        self.enterContext(patch("foo_sonic.journey.decoder_binary", return_value=None))
         return files
 
     def test_journey_in_both_directions(self):
@@ -54,7 +54,7 @@ class JourneyTests(unittest.TestCase):
                 path.unlink()
             return {}
 
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=read_tags):
+        with patch("foo_sonic.journey.audio_tags", side_effect=read_tags):
             route = plan_journey(self.database, [files[0], files[-1]], [1], Path())
         self.assertFalse(missing.exists())
         self.assertEqual(route[::2], [files[0], files[-1]])
@@ -108,14 +108,14 @@ class JourneyTests(unittest.TestCase):
         legacy, utf8 = self.indexed_tracks(2)
         first = b'{"format":{"tags":{"artist":"Blue \xd6yster Cult","title":"Dominance And Submission"}}}'
         second = '{"format":{"tags":{"artist":"Blue Öyster Cult","title":"Dominance And Submission"}}}'.encode()
-        with patch("foo_sonic_mert.discovery.subprocess.run", side_effect=[
+        with patch("foo_sonic.discovery.subprocess.run", side_effect=[
                 CompletedProcess([], 0, stdout=first), CompletedProcess([], 0, stdout=second)]) as probe:
             left = audio_tags(legacy, "ffprobe")
             right = audio_tags(utf8, "ffprobe")
         self.assertIn("json=string_validation=ignore", probe.call_args.args[0])
         self.assertEqual(left, right)
         self.assertEqual(song_key(left, legacy), ("blueöystercult", "dominanceandsubmission"))
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=[left, right]):
+        with patch("foo_sonic.journey.audio_tags", side_effect=[left, right]):
             with self.assertRaisesRegex(ValueError, "Choose one version of each song"):
                 plan_journey(self.database, [legacy, utf8], [0], Path())
 
@@ -130,7 +130,7 @@ class JourneyTests(unittest.TestCase):
         duration_file = self.database.with_name("durations.txt")
         duration_file.write_text("".join(f"{60 if track in metadata else 90}\t{track}\n" for track in files),
                                  encoding="utf-8")
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
             route = plan_journey(self.database, [files[0], files[-1]], [2], Path(),
                                  bounds=(60, 60), duration_file=duration_file)
         self.assertEqual(route, [files[0], first, replacement, files[-1]])
@@ -147,7 +147,7 @@ class JourneyTests(unittest.TestCase):
         duration_file = self.database.with_name("durations.txt")
         duration_file.write_text("".join(f"{60 if track in metadata else 90}\t{track}\n" for track in files),
                                  encoding="utf-8")
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
             for auto_max in (None, 1):
                 with self.subTest(auto_max=auto_max):
                     route = plan_journey(self.database, stops, [1, 1], Path(), auto_max=auto_max,
@@ -167,7 +167,7 @@ class JourneyTests(unittest.TestCase):
             "".join(f"{60 if track in (repeated, replacement) else 90}\t{track}\n" for track in files),
             encoding="utf-8",
         )
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
             route = plan_journey(self.database, stops, [1, 0], Path(), bounds=(60, 60), duration_file=duration_file)
             self.assertEqual(route, [stops[0], replacement, *stops[1:]])
             with self.assertRaisesRegex(ValueError, "Choose one version of each song"):
@@ -181,7 +181,7 @@ class JourneyTests(unittest.TestCase):
             probes.append(path)
             return {"artist": path.stem, "title": path.stem}
 
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=read_tags):
+        with patch("foo_sonic.journey.audio_tags", side_effect=read_tags):
             route = plan_journey(self.database, [files[0], files[-1]], [2], Path())
             first_round = len(probes)
             again = plan_journey(self.database, [files[0], files[-1]], [2], Path())
@@ -207,7 +207,7 @@ class JourneyTests(unittest.TestCase):
         manifest = self.database.with_name("playlist-plan.txt")
         manifest.write_text("".join(f"{int(i < len(source) - 1)}\t{path}\n"
                                     for i, path in enumerate(source)), encoding="utf-8")
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=lambda path, *_: versions.get(path, {})):
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: versions.get(path, {})):
             route = journey_plan(self.database, manifest, Path(), allow_repeated_stops=True)
 
         self.assertEqual(route[::2], source)
@@ -230,7 +230,7 @@ class JourneyTests(unittest.TestCase):
         plan = f"1\t{first}\n0\t{finish}\n"
         history = f"played\t{played}\t\t\n"
         tags = {version: {"artist": "The Stooges", "title": "Loose [Take 2]"}}
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=lambda path, *_: tags.get(path, {})):
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: tags.get(path, {})):
             for auto_max in (None, 1):
                 with self.subTest(auto_max=auto_max):
                     options = {"auto_max": auto_max, "maximum": 60, "duration_file": duration_file}
@@ -264,7 +264,7 @@ class JourneyTests(unittest.TestCase):
         def inspect(path, _, probe_duration=False):
             return {"duration": lengths.get(path)} if probe_duration else {}
 
-        with patch("foo_sonic_mert.journey.audio_tags", side_effect=inspect):
+        with patch("foo_sonic.journey.audio_tags", side_effect=inspect):
             result = plan_journey(self.database, [first, last], [1], Path(), bounds=(None, 45))
             self.assertEqual(result, [first, candidate, last])
             with self.assertRaisesRegex(ValueError, "chosen duration range"):
@@ -280,7 +280,7 @@ class JourneyTests(unittest.TestCase):
     def test_auto_keeps_a_close_pair_direct(self):
         first, second, *_ = self.indexed_tracks(8)
         progress = []
-        with patch("foo_sonic_mert.journey.candidate_layers") as shortlist:
+        with patch("foo_sonic.journey.candidate_layers") as shortlist:
             result = plan_journey(self.database, [first, second], [9], Path(), auto_max=20, report=progress.append)
         self.assertEqual(result, [first, second])
         self.assertEqual(progress, [
@@ -328,7 +328,7 @@ class JourneyTests(unittest.TestCase):
                 vector[:len(base)] = base
                 results.append((Track.read(path), vector.tobytes(), None))
             save_results(conn, results)
-        self.enterContext(patch("foo_sonic_mert.journey.decoder_binary", return_value=None))
+        self.enterContext(patch("foo_sonic.journey.decoder_binary", return_value=None))
         self.assertEqual(plan_journey(self.database, [files[0], files[3]], [1], Path()),
                          [files[0], files[1], files[3]])
 
@@ -397,7 +397,7 @@ class JourneyTests(unittest.TestCase):
                 vector[:len(base)] = base
                 results.append((Track.read(path), vector.tobytes(), None))
             save_results(conn, results)
-        self.enterContext(patch("foo_sonic_mert.journey.decoder_binary", return_value=None))
+        self.enterContext(patch("foo_sonic.journey.decoder_binary", return_value=None))
 
         def direction(index):
             vector = np.zeros(DIMENSIONS, dtype="<f4")
@@ -504,7 +504,7 @@ class JourneyTests(unittest.TestCase):
         from contextlib import redirect_stdout
         import io
         import json
-        from foo_sonic_mert.__main__ import main
+        from foo_sonic.__main__ import main
 
         folder = Path(self.enterContext(TemporaryDirectory()))
         missing = folder / "missing.sqlite3"
@@ -525,8 +525,8 @@ class JourneyTests(unittest.TestCase):
         with open_catalog(database, write=True) as conn:
             save_results(conn, [(Track.read(path), vector.tobytes(), None)])
         output = io.StringIO()
-        with (patch("foo_sonic_mert.__main__.Embedder", return_value=FakeEmbedder()),
-              patch("foo_sonic_mert.__main__.require_model_pipeline"),
+        with (patch("foo_sonic.__main__.Embedder", return_value=FakeEmbedder()),
+              patch("foo_sonic.__main__.require_model_pipeline"),
               patch("sys.argv", ["foo_sonic_mert", "--db", str(database), "backfill-boundaries",
                                  "--workers", "1"]),
               redirect_stdout(output)):
@@ -627,7 +627,7 @@ class JourneyTests(unittest.TestCase):
                     (track.key, track.mtime_ns, track.size, *encode_boundaries(start_b, end_b)),
                 )
             conn.commit()
-        self.enterContext(patch("foo_sonic_mert.journey.decoder_binary", return_value=None))
+        self.enterContext(patch("foo_sonic.journey.decoder_binary", return_value=None))
         # Direct mean=1.0, blended=0.5; hop mean=0.5, blended=0.75 (worse than direct).
         progress = []
         route = plan_journey(database, [files[0], files[2]], [1], Path(),
@@ -637,7 +637,7 @@ class JourneyTests(unittest.TestCase):
 
     def test_empty_boundary_cache_skips_endpoint_embedding(self):
         files = self.indexed_tracks(3)
-        with patch("foo_sonic_mert.journey.Embedder", side_effect=AssertionError("should not load model")):
+        with patch("foo_sonic.journey.Embedder", side_effect=AssertionError("should not load model")):
             route = plan_journey(self.database, [files[0], files[2]], [1], Path())
         self.assertEqual(route, files)
 
@@ -652,7 +652,7 @@ class JourneyTests(unittest.TestCase):
                 (track.key, track.mtime_ns, track.size, *encode_boundaries(edge, edge)),
             )
             conn.commit()
-        with patch("foo_sonic_mert.journey.Embedder", side_effect=AssertionError("should not load model")):
+        with patch("foo_sonic.journey.Embedder", side_effect=AssertionError("should not load model")):
             route = plan_journey(self.database, [files[0], files[2]], [1], Path(), boundary_weight=0.0)
         self.assertEqual(route, files)
 
@@ -706,7 +706,7 @@ class JourneyTests(unittest.TestCase):
         self.assertIsNotNone(space.end_mean)
         self.assertGreater(float(space.start_mean[3]), 0.8)
         self.assertGreater(float(space.end_mean[5]), 0.8)
-        self.enterContext(patch("foo_sonic_mert.journey.decoder_binary", return_value=None))
+        self.enterContext(patch("foo_sonic.journey.decoder_binary", return_value=None))
         centered_report, raw_report = [], []
         centered_route = plan_journey(database, [files[0], files[-1]], [3], Path(),
                                       auto_max=3, report=centered_report.append, center=True)

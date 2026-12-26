@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from foo_sonic_mert import audio
-from foo_sonic_mert.__main__ import parser
-from foo_sonic_mert.audio import (
+from foo_sonic import audio
+from foo_sonic.__main__ import parser
+from foo_sonic.audio import (
     DEFAULT_MODEL,
     DEVICES,
     SAMPLE_RATE,

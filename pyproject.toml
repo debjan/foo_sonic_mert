@@ -9,14 +9,19 @@ dependencies = [
 ]
 
 [[tool.ty.overrides]]
-include = ["foo_sonic_mert/*", "tests/test_journey.py", "tests/test_discovery.py", "tools"]
+include = ["foo_sonic/*", "tests/test_journey.py", "tests/test_discovery.py", "tools"]
 [tool.ty.overrides.rules]
 missing-union-attribute = "ignore"
 
 [[tool.ty.overrides]]
-include = ["foo_sonic_mert/audio.py", "tests/test_device.py", "tests/test_journey.py", "tests/test_prototype.py"]
+include = ["foo_sonic/audio.py", "tests/test_journey.py", "tests/test_device.py", "tests/test_prototype.py"]
 [tool.ty.overrides.rules]
 invalid-argument-type = "ignore"
+
+[[tool.ty.overrides]]
+include = ["tests/test_journey.py"]
+[tool.ty.overrides.rules]
+not-subscriptable = "ignore"
 
 [[tool.ty.overrides]]
 include = ["tools/quantize_mert.py"]
@@ -25,4 +30,4 @@ no-matching-overload = "ignore"
 unsupported-operator = "ignore"
 
 [tool.ruff.lint]
-ignore = ["E501", "E402", "I001", "B023", "BLE001", "SIM117", "PLW1510"]
+ignore = ["E501", "E402", "I001", "B023", "BLE001", "SIM117", "PLW1510", "ISC004"]

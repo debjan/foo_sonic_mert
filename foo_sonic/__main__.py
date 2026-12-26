@@ -17,7 +17,9 @@ from .catalog import (
     lookup, neighbors, open_catalog, path_key, ranked_neighbors, refresh_calibration,
     require_model_pipeline, write_playlist,
 )
-from .discovery import CANDIDATE_LIMIT, MAX_TRACK_LIMIT, TRACK_LIMIT, save_recordings, select_discovery
+from .discovery import (
+    MAX_TRACK_LIMIT, TRACK_LIMIT, save_recordings, select_discovery, shortlist_depth, stratified_shortlist,
+)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -78,17 +80,19 @@ def find_similar(database, source, model, limit, *, discover=False, report=None,
             else:
                 if report is not None:
                     report("Applying variety filters to the ranked candidates.")
-                matches = select_discovery(source, query, with_embeddings(conn, ranked), limit=limit,
+                shortlist = stratified_shortlist(ranked, limit)
+                matches = select_discovery(source, query, with_embeddings(conn, shortlist), limit=limit,
                                            fill=True, database=database, pending=pending)
         else:
-            shortlist_limit = max(CANDIDATE_LIMIT, limit * 10) if discover else limit
-            matches = neighbors(conn, query, seed.key, shortlist_limit, report=report)
             if discover:
-                candidates = list(with_embeddings(conn, matches))
+                ranked = neighbors(conn, query, seed.key, shortlist_depth(limit), report=report)
+                candidates = list(with_embeddings(conn, stratified_shortlist(ranked, limit)))
                 if report is not None:
                     report(f"Applying variety filters to a shortlist of {len(candidates)} candidates.")
                 matches = select_discovery(source, query, candidates, limit=limit,
                                            database=database, pending=pending)
+            else:
+                matches = neighbors(conn, query, seed.key, limit, report=report)
     save_recordings(database, pending)
     return matches
 
