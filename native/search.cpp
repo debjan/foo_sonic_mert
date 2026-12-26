@@ -54,6 +54,7 @@ public:
         }
         const auto directory = fs::temp_directory_path() / (std::wstring(L"foo_sonic_mert-") + suffix);
         manifest = directory / L"library.txt";
+        seeds = directory / L"seeds.txt";
         durations = directory / L"durations.txt";
         decode = directory / L"native-decode";
         output = directory / output_name;
@@ -66,6 +67,7 @@ public:
     ~BackendFiles() {
         std::error_code ignored;
         fs::remove(manifest, ignored);
+        fs::remove(seeds, ignored);
         fs::remove(durations, ignored);
         fs::remove_all(decode, ignored);
         fs::remove(output, ignored);
@@ -74,6 +76,7 @@ public:
     }
 
     fs::path manifest;
+    fs::path seeds;
     fs::path durations;
     fs::path decode;
     fs::path output;
@@ -253,6 +256,25 @@ std::size_t write_manifest(const fs::path& path, const WriteLibraryPaths& write_
     return submitted;
 }
 
+void write_seed_manifest(const fs::path& path, const SearchRequest& request,
+                         const std::function<void()>& guard) {
+    std::ofstream manifest(path, std::ios::binary);
+    if (!manifest) throw std::runtime_error("Could not write the list of seed tracks.");
+    const auto write = [&](char marker, const fs::path& seed, const char* kind) {
+        guard();
+        const auto utf8 = seed.u8string();
+        const auto* filename = reinterpret_cast<const char*>(utf8.c_str());
+        if (utf8.find_first_of(u8"\t\n\r") != std::u8string::npos) {
+            throw std::runtime_error(std::string("Could not use the selected ") + kind + " track:\n" + filename);
+        }
+        manifest << marker << '\t' << filename << '\n';
+    };
+    for (const auto& seed : request.seeds) write('+', seed, "seed");
+    for (const auto& seed : request.dislikes) write('-', seed, "disliked");
+    manifest.close();
+    if (!manifest) throw std::runtime_error("Could not save the list of seed tracks.");
+}
+
 }
 
 fs::path utf8_path(const std::string& path) {
@@ -271,9 +293,20 @@ std::vector<std::string> find_neighbors(const SearchRequest& request,
         throw std::runtime_error("The number of similar tracks must be between 1 and 100.");
     }
     const auto python = backend_python(request.root, request.database);
-    std::error_code file_error;
-    if (!request.seed.is_absolute() || !is_local_audio_file(request.seed, file_error)) {
-        throw std::runtime_error("The selected track is not an accessible file.");
+    if (request.seeds.empty()) {
+        throw std::runtime_error("Select at least one track to find similar tracks.");
+    }
+    for (const auto& seed : request.seeds) {
+        std::error_code file_error;
+        if (!seed.is_absolute() || !is_local_audio_file(seed, file_error)) {
+            throw std::runtime_error("The selected track is not an accessible file.");
+        }
+    }
+    for (const auto& seed : request.dislikes) {
+        std::error_code file_error;
+        if (!seed.is_absolute() || !is_local_audio_file(seed, file_error)) {
+            throw std::runtime_error("A disliked track is not an accessible file.");
+        }
     }
     BackendFiles files(L"neighbors.m3u8");
     std::vector<std::wstring> options;
@@ -289,9 +322,15 @@ std::vector<std::string> find_neighbors(const SearchRequest& request,
         options.emplace_back(L"--limit");
         options.push_back(std::to_wstring(request.limit));
     }
+    fs::path input = request.seeds.front();
+    if (request.seeds.size() > 1 || !request.dislikes.empty()) {
+        write_seed_manifest(files.seeds, request, guard);
+        options.emplace_back(L"--seeds");
+        input = files.seeds;
+    }
     BackendLog log(files.log);
     const auto update = [&](const std::string& line) { report_search_progress(line, report); };
-    run_backend(python, request.root, request.database, request.seed, files,
+    run_backend(python, request.root, request.database, input, files,
                 request.discovery ? "Discovery" : "Search", [&] {
                     guard();
                     if (report) log.poll(update);

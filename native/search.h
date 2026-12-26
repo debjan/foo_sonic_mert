@@ -18,7 +18,8 @@ inline constexpr unsigned default_index_workers = 4;
 struct SearchRequest {
     std::filesystem::path root;
     std::filesystem::path database;
-    std::filesystem::path seed;
+    std::vector<std::filesystem::path> seeds;
+    std::vector<std::filesystem::path> dislikes;
     bool discovery = false;
     unsigned limit = default_neighbor_count;
     std::wstring device;

@@ -14,7 +14,8 @@ from unittest.mock import patch
 import numpy as np
 
 from foo_sonic import audio
-from foo_sonic.__main__ import find_similar
+from foo_sonic.__main__ import find_similar, seed_query
+from foo_sonic.foobar_bridge import read_seed_manifest
 from foo_sonic.audio import (
     CLIP_SECONDS, DEFAULT_MODEL, DIMENSIONS, MIN_SAMPLES, SAMPLE_RATE, Decoder, TrackError,
     analysis_ranges, audible_clips, boundary_ranges, clip_ranges, normalize_waveform, read_pcm,
@@ -31,6 +32,12 @@ MODEL = DEFAULT_MODEL.absolute()
 def unit_vector(dimension=0):
     vector = np.zeros(DIMENSIONS, dtype="<f4")
     vector[dimension] = 1
+    return vector
+
+
+def axis_vector(*components):
+    vector = np.zeros(DIMENSIONS, dtype="<f4")
+    vector[:len(components)] = components
     return vector
 
 
@@ -191,6 +198,78 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual([Path(match.path) for match in matches], [first.path, second.path])
         manifest.write_text("", encoding="utf-8")
         self.assertEqual(find_similar(self.database, seed.path, MODEL, 2, candidate_paths=manifest), [])
+
+    def test_centroid_query_ranks_combined_seeds_and_excludes_all_seeds(self):
+        first_seed, second_seed, near, side = [
+            self.audio_file(name) for name in ("first seed.wav", "second seed.wav", "near.wav", "side.wav")
+        ]
+        near_vec = (axis_vector(1.0, 1.0) / np.sqrt(2)).astype("<f4")
+        with open_catalog(self.database, write=True) as conn:
+            save_results(conn, [
+                (first_seed, axis_vector(1.0, 0.0).tobytes(), None),
+                (second_seed, axis_vector(0.0, 1.0).tobytes(), None),
+                (near, near_vec.tobytes(), None),
+                (side, axis_vector(1.0, 0.0).tobytes(), None),
+            ])
+        matches = find_similar(self.database, [first_seed.path, second_seed.path], MODEL, 2)
+        self.assertEqual([Path(match.path) for match in matches], [near.path, side.path])
+        self.assertAlmostEqual(matches[0].score, 1.0, places=5)
+        self.assertNotIn(first_seed.path, [Path(match.path) for match in matches])
+        self.assertNotIn(second_seed.path, [Path(match.path) for match in matches])
+
+    def test_rocchio_query_subtracts_the_disliked_centroid(self):
+        liked, disliked, target, good, bad = [
+            self.audio_file(name) for name in ("liked.wav", "disliked.wav", "target.wav", "good.wav", "bad.wav")
+        ]
+        diagonal = (axis_vector(1.0, -1.0) / np.sqrt(2)).astype("<f4")
+        with open_catalog(self.database, write=True) as conn:
+            save_results(conn, [
+                (liked, axis_vector(1.0, 0.0).tobytes(), None),
+                (disliked, axis_vector(0.0, 1.0).tobytes(), None),
+                (target, diagonal.tobytes(), None),
+                (good, axis_vector(1.0, 0.0).tobytes(), None),
+                (bad, axis_vector(0.0, 1.0).tobytes(), None),
+            ])
+        query = seed_query([axis_vector(1.0, 0.0)], [axis_vector(0.0, 1.0)])
+        expected = axis_vector(1 / np.sqrt(2), -1 / np.sqrt(2))
+        np.testing.assert_allclose(query, expected, rtol=1e-6, atol=1e-6)
+        matches = find_similar(self.database, [liked.path], MODEL, 3, dislikes=[disliked.path])
+        self.assertEqual([Path(match.path) for match in matches], [target.path, good.path, bad.path])
+        self.assertGreater(matches[0].score, matches[1].score)
+        self.assertLess(matches[2].score, 0)
+        with self.assertRaisesRegex(ValueError, "cancel each other out"):
+            seed_query([axis_vector(1.0, 0.0)], [axis_vector(1.0, 0.0)])
+
+    def test_bridge_reads_like_and_dislike_seed_manifest(self):
+        liked, disliked, target, other = [
+            self.audio_file(name) for name in ("liked.wav", "disliked.wav", "target.wav", "other.wav")
+        ]
+        diagonal = (axis_vector(1.0, -1.0) / np.sqrt(2)).astype("<f4")
+        with open_catalog(self.database, write=True) as conn:
+            save_results(conn, [
+                (liked, axis_vector(1.0, 0.0).tobytes(), None),
+                (disliked, axis_vector(0.0, 1.0).tobytes(), None),
+                (target, diagonal.tobytes(), None),
+                (other, axis_vector(0.0, 1.0).tobytes(), None),
+            ])
+        manifest = self.folder / "seeds.txt"
+        manifest.write_text(f"+\t{liked.path}\n-\t{disliked.path}\n", encoding="utf-8")
+        self.assertEqual(read_seed_manifest(manifest), ([liked.path], [disliked.path]))
+        output, log = self.folder / "seeds.m3u8", self.folder / "bridge.log"
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", "-m", "foo_sonic.foobar_bridge", "--seeds", "--limit", "1",
+             *map(str, (self.database, manifest, output, log))],
+            capture_output=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, log.read_text(encoding="utf-8") if log.exists() else result.stderr)
+        self.assertEqual(output.read_text(encoding="utf-8-sig").splitlines(),
+                         ["#EXTM3U", str(target.path)])
+        manifest.write_text(f"-\t{liked.path}\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no tracks"):
+            read_seed_manifest(manifest)
+        manifest.write_text(f"x\t{liked.path}\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "invalid seed list"):
+            read_seed_manifest(manifest)
 
     def test_incremental_retry_and_modified_file(self):
         good = self.audio_file("good.wav")

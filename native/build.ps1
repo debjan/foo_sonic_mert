@@ -23,7 +23,7 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE." }
 $repo = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $repo 'data\native-build'
 $dll = Join-Path $dist 'bin\foo_sonic_mert.dll'
-$output = Join-Path $dist 'foo_sonic_mert-1.2.0-x64.fb2k-component'
+$output = Join-Path $dist 'foo_sonic_mert-1.2.1-x64.fb2k-component'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $temporary = $output + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'

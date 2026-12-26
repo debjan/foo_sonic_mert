@@ -20,7 +20,7 @@
 #include <string_view>
 #include <utility>
 
-DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.0", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
+DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.1", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
 VALIDATE_COMPONENT_FILENAME("foo_sonic_mert.dll");
 
 namespace {
@@ -39,6 +39,7 @@ constexpr GUID group_id = {0x36d0de6b, 0x0fd4, 0x466d, {0x9a, 0xf5, 0x5a, 0x08, 
 constexpr GUID neighbor_menu_id = {0xb46392c7, 0x8df8, 0x4893, {0xb6, 0x1a, 0xb6, 0x74, 0x40, 0x47, 0x99, 0x14}};
 constexpr GUID neighbor_choice_id = {0xb1b9e504, 0x0df7, 0x4d13, {0xae, 0xc0, 0xa7, 0xf5, 0xba, 0x8c, 0x8c, 0x85}};
 constexpr GUID action_id = {0xeba225f4, 0xf95e, 0x4e65, {0x80, 0x80, 0x6d, 0x8a, 0x6b, 0x74, 0x95, 0xa5}};
+constexpr GUID rocchio_action_id = {0x9e2f5b71, 0x3c48, 0x4a6d, {0xa2, 0x7b, 0x91, 0x5e, 0x4c, 0xd8, 0x63, 0x1f}};
 constexpr GUID journey_action_id = {0xeba6ed9f, 0xc3e9, 0x456b, {0x85, 0xb0, 0x5b, 0xb1, 0xfc, 0x46, 0x6c, 0x0e}};
 constexpr GUID discovery_action_id = {0x4064bde2, 0x3be0, 0x4820, {0xb4, 0x75, 0xb3, 0x42, 0x2f, 0x22, 0xfe, 0xe9}};
 constexpr GUID similarity_filter_action_id = {0x157d7801, 0x7ace, 0x425d, {0x83, 0x99, 0x20, 0xb1, 0xf5, 0x03, 0x65, 0xbf}};
@@ -200,6 +201,119 @@ void edit_similarity_filter() {
         core_api::get_main_window(), similarity_filter_proc, reinterpret_cast<LPARAM>(&state));
     if (state.error) std::rethrow_exception(state.error);
     if (result == -1) throw std::runtime_error("Could not open the similarity filter dialog.");
+}
+
+struct SeedChoice {
+    std::filesystem::path path;
+    std::string display;
+    bool like = true;
+};
+
+struct SeedChoiceDialog {
+    modal_dialog_scope modal;
+    fb2k::CCoreDarkModeHooks theme;
+    std::vector<SeedChoice> seeds;
+    std::exception_ptr error;
+};
+
+std::string seed_row_text(const SeedChoice& seed) {
+    return std::string(seed.like ? "Like       " : "Dislike    ") + seed.display;
+}
+
+void update_seed_summary(HWND window, const SeedChoiceDialog& state) {
+    unsigned likes = 0;
+    for (const auto& seed : state.seeds) likes += seed.like ? 1u : 0u;
+    const auto total = static_cast<unsigned>(state.seeds.size());
+    const auto summary = "Like: " + std::to_string(likes) + "   Dislike: " + std::to_string(total - likes);
+    uSetDlgItemText(window, IDC_SEED_SUMMARY, summary.c_str());
+}
+
+void toggle_seed(HWND window, SeedChoiceDialog& state, int row) {
+    if (row < 0 || static_cast<std::size_t>(row) >= state.seeds.size()) return;
+    auto& seed = state.seeds[static_cast<std::size_t>(row)];
+    seed.like = !seed.like;
+    const auto text = seed_row_text(seed);
+    const auto wide = pfc::stringcvt::string_wide_from_utf8(text.c_str());
+    if (SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_DELETESTRING, static_cast<WPARAM>(row), 0) == LB_ERR ||
+        SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_INSERTSTRING, static_cast<WPARAM>(row),
+                            reinterpret_cast<LPARAM>(wide.get_ptr())) == LB_ERR) {
+        throw std::runtime_error("Could not update the seed track role.");
+    }
+    SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_SETCURSEL, static_cast<WPARAM>(row), 0);
+    update_seed_summary(window, state);
+}
+
+INT_PTR CALLBACK seed_choices_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* state = reinterpret_cast<SeedChoiceDialog*>(GetWindowLongPtrW(window, DWLP_USER));
+    if (message == WM_INITDIALOG) {
+        state = reinterpret_cast<SeedChoiceDialog*>(lparam);
+        SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        try {
+            state->modal.initialize(window);
+            state->theme.AddDialogWithControls(window);
+            for (const auto& seed : state->seeds) {
+                const auto text = seed_row_text(seed);
+                const auto wide = pfc::stringcvt::string_wide_from_utf8(text.c_str());
+                if (SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_ADDSTRING, 0,
+                                        reinterpret_cast<LPARAM>(wide.get_ptr())) == LB_ERR) {
+                    throw std::runtime_error("Could not display the selected seed tracks.");
+                }
+            }
+            SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_SETCURSEL, 0, 0);
+            update_seed_summary(window, *state);
+        } catch (...) {
+            state->error = std::current_exception();
+            EndDialog(window, IDCANCEL);
+        }
+        return TRUE;
+    }
+    if (!state) return FALSE;
+    try {
+        if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
+            EndDialog(window, IDCANCEL);
+            return TRUE;
+        }
+        if (message == WM_COMMAND && LOWORD(wparam) == IDC_SEED_TOGGLE) {
+            toggle_seed(window, *state, static_cast<int>(
+                SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_GETCURSEL, 0, 0)));
+            return TRUE;
+        }
+        if (message == WM_COMMAND && LOWORD(wparam) == IDC_SEED_TRACKS && HIWORD(wparam) == LBN_DBLCLK) {
+            toggle_seed(window, *state, static_cast<int>(
+                SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_GETCURSEL, 0, 0)));
+            return TRUE;
+        }
+        if (message == WM_COMMAND && LOWORD(wparam) == IDOK) {
+            const bool has_like = std::ranges::any_of(state->seeds,
+                [](const auto& seed) { return seed.like; });
+            if (!has_like) {
+                MessageBoxW(window, L"Keep at least one track set to Like.", L"Foo Sonic MERT",
+                            MB_OK | MB_ICONINFORMATION);
+                SetFocus(GetDlgItem(window, IDC_SEED_TRACKS));
+                return TRUE;
+            }
+            EndDialog(window, IDOK);
+            return TRUE;
+        }
+    } catch (...) {
+        state->error = std::current_exception();
+        EndDialog(window, IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+bool edit_seed_choices(std::vector<SeedChoice>& seeds) {
+    if (!ModalDialogPrologue()) return false;
+    SeedChoiceDialog state;
+    state.seeds = std::move(seeds);
+    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_SIMILARITY_SEEDS),
+        core_api::get_main_window(), seed_choices_proc, reinterpret_cast<LPARAM>(&state));
+    if (state.error) std::rethrow_exception(state.error);
+    if (result == -1) throw std::runtime_error("Could not open the seed selection dialog.");
+    if (result != IDOK) return false;
+    seeds = std::move(state.seeds);
+    return true;
 }
 
 struct TrackCountsDialog {
@@ -578,15 +692,16 @@ private:
 void start_selection_index(metadb_handle_list_cref tracks);
 
 class SonicCommand : public contextmenu_item_simple {
-    enum Command { similar, journey, discovery, index_selection, edit_filter };
+    enum Command { similar, journey, discovery, rocchio, index_selection, edit_filter };
 
 public:
     GUID get_parent() override { return group_id; }
-    unsigned get_num_items() override { return 5; }
+    unsigned get_num_items() override { return 6; }
     GUID get_item_guid(unsigned index) override {
         switch (index) {
             case journey: return journey_action_id;
             case discovery: return discovery_action_id;
+            case rocchio: return rocchio_action_id;
             case index_selection: return selection_index_action_id;
             case edit_filter: return similarity_filter_action_id;
             default: return action_id;
@@ -596,6 +711,7 @@ public:
         switch (index) {
             case journey: out = "Create sonic journey"; break;
             case discovery: out = "Discover similar tracks"; break;
+            case rocchio: out = "More like this, less like that…"; break;
             case index_selection: out = "Index current selection"; break;
             case edit_filter: out = "Similarity filter…"; break;
             default: out = "Find 20 similar tracks"; break;
@@ -605,18 +721,26 @@ public:
         switch (index) {
             case journey: out = "Arrange the selected tracks and connect them using the Foo Sonic MERT index."; break;
             case discovery: out = "Find similar tracks with more variety across artists and albums."; break;
+            case rocchio: out = "Choose selected tracks to seek or avoid, then find tracks matching the combined sound."; break;
             case index_selection: out = "Add selected files to the Foo Sonic MERT index and reuse unchanged entries."; break;
             case edit_filter: out = "Limit both Foo Sonic MERT similarity searches with a foobar2000 Media Library query."; break;
-            default: out = "Find similar tracks in the Foo Sonic MERT index and open them in a new playlist."; break;
+            default: out = "Find similar tracks in the Foo Sonic MERT index and open them in a new playlist. With several tracks selected, matches their combined sound."; break;
         }
         return true;
     }
     bool context_get_display(unsigned index, metadb_handle_list_cref tracks, pfc::string_base& out,
                              unsigned& flags, const GUID&) override {
         if (!valid_selection(index, tracks)) return false;
-        if (index == similar) out << "Find " << neighbor_count.get() << " similar tracks";
-        else if (index == discovery) out << "Discover similar tracks (up to " << neighbor_count.get() << ")";
-        else get_item_name(index, out);
+        if (index == similar) {
+            if (tracks.get_count() > 1) out << "Find " << neighbor_count.get() << " tracks similar to the selection";
+            else out << "Find " << neighbor_count.get() << " similar tracks";
+        } else if (index == discovery) {
+            if (tracks.get_count() > 1) {
+                out << "Discover tracks similar to the selection (up to " << neighbor_count.get() << ")";
+            } else {
+                out << "Discover similar tracks (up to " << neighbor_count.get() << ")";
+            }
+        } else get_item_name(index, out);
         if (index == edit_filter && !similarity_filter.get().is_empty()) flags |= FLAG_CHECKED;
         if (task_active) flags |= FLAG_DISABLED_GRAYED;
         return true;
@@ -688,16 +812,49 @@ public:
                 }
                 stops = journey_stops(entries);
             } else {
-                auto [source, display] = selected_track(tracks[0], title);
-                request.seed = std::move(source);
+                const bool is_rocchio = index == rocchio;
                 request.discovery = is_discovery;
                 request.limit = static_cast<unsigned>(neighbor_count.get());
-                name = is_discovery ? "Discovery - " + display : std::move(display);
+                if (is_rocchio) {
+                    std::vector<SeedChoice> seeds;
+                    seeds.reserve(tracks.get_count());
+                    for (t_size i = 0; i < tracks.get_count(); ++i) {
+                        auto [path, label] = selected_track(tracks[i], title);
+                        seeds.push_back({std::move(path), std::move(label), true});
+                    }
+                    if (!edit_seed_choices(seeds)) return;
+                    unsigned liked = 0, disliked = 0;
+                    for (auto& seed : seeds) {
+                        if (seed.like) {
+                            request.seeds.push_back(std::move(seed.path));
+                            ++liked;
+                        } else {
+                            request.dislikes.push_back(std::move(seed.path));
+                            ++disliked;
+                        }
+                    }
+                    name = "Selection (" + std::to_string(liked) + (liked == 1 ? " like, " : " likes, ") +
+                        std::to_string(disliked) + (disliked == 1 ? " dislike)" : " dislikes)");
+                } else {
+                    std::string display;
+                    for (t_size i = 0; i < tracks.get_count(); ++i) {
+                        auto [path, label] = selected_track(tracks[i], title);
+                        if (i == 0) display = std::move(label);
+                        request.seeds.push_back(std::move(path));
+                    }
+                    if (tracks.get_count() == 1) {
+                        name = is_discovery ? "Discovery - " + display : std::move(display);
+                    } else {
+                        const auto prefix = is_discovery ? "Discovery - Selection (" : "Selection (";
+                        name = prefix + std::to_string(tracks.get_count()) + " tracks)";
+                    }
+                }
             }
             const auto query = is_journey ? pfc::string8() : similarity_filter.get();
             auto callback = fb2k::service_new<PlaylistSearch>(
                 std::move(request), std::move(name), std::move(stops), settings, false, query.c_str());
             const auto task_title = is_journey ? "Foo Sonic MERT - Creating a sonic journey"
+                : index == rocchio ? "Foo Sonic MERT - Finding tracks like and unlike the selection"
                 : is_discovery ? "Foo Sonic MERT - Discovering similar tracks" : "Foo Sonic MERT - Finding similar tracks";
             start_task(callback, is_journey ? threaded_process::flag_show_progress : 0, task_title);
         } catch (const std::exception& error) {
@@ -708,7 +865,9 @@ public:
 private:
     static bool valid_selection(unsigned index, metadb_handle_list_cref tracks) {
         if (index == index_selection) return tracks.get_count() > 0;
-        if (index == journey ? tracks.get_count() < 2 : tracks.get_count() != 1) return false;
+        if (index == edit_filter) return tracks.get_count() == 1;
+        if (tracks.get_count() == 0) return false;
+        if (index == journey && tracks.get_count() < 2) return false;
         for (t_size i = 0; i < tracks.get_count(); ++i) {
             if (tracks[i]->get_subsong_index() != 0) return false;
         }

@@ -1,4 +1,4 @@
-"""Package the offline Windows x64 engine and its FFmpeg source archives."""
+"""Package the offline Windows x64 engine archive."""
 
 import argparse
 from hashlib import file_digest
@@ -8,18 +8,17 @@ import shutil
 import tarfile
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "data/native-build"
 CACHE = ROOT / "data/bundle-downloads"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 PYTHON = "python-3.13.17-embed-amd64.zip"
 FFMPEG = "ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip"
 FFMPEG_RELEASE = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45"
 FFMPEG_SOURCE = "ffmpeg-945159fc5b-source.tar.gz"
-FFMPEG_RECIPES = "ffmpeg-build-recipes-c749f2e.tar.gz"
 MERT_LICENSE = "mert-CC-BY-NC-4.0.txt"
 MODEL = "mert_v1_95m.onnx"
 GPU_ADDON_NOTE = """\
@@ -42,8 +41,6 @@ ASSETS = {
              f"{FFMPEG_RELEASE.replace('/tag/', '/download/')}/{FFMPEG}"),
     FFMPEG_SOURCE: ("5c7e577c1b820fb0f7f22354878e540cd08a025125b893e55bfc8d4dc200647a",
                     "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/945159fc5ba05803b630b64bfe62ace6d50b85ad"),
-    FFMPEG_RECIPES: ("ab069bc6e1e6929c1693620ce5c1d183994b3695ddfecb2709af214833486f17",
-                     "https://codeload.github.com/FFmpeg-Builds/FFmpeg-Builds/tar.gz/c749f2e6531ef8ff4b83c5babe7af739d5243aa6"),
     MERT_LICENSE: ("cc97a2c4ff7723a1f25179dc7c18f676fa84191bbb36ea7d0061acaf3c102559",
                    "https://raw.githubusercontent.com/spdx/license-list-data/",
                    "b8d6af45ad2fcfed61bb85a8ad068aa4a77eadf9/text/CC-BY-NC-4.0.txt"),
@@ -156,9 +153,7 @@ def build(sdk: Path, crt: Path) -> None:
     wheels = [fetch_wheel(name, sha256) for name, sha256 in WHEELS.items()]
     stem = f"foo_sonic_mert-{VERSION}"
     engine_path = DIST / f"{stem}-x64-engine.zip"
-    source_path = DIST / f"{stem}-ffmpeg-source.zip"
-    staging_engine, staging_source = (path.with_suffix(path.suffix + ".tmp")
-                                      for path in (engine_path, source_path))
+    staging_engine = engine_path.with_suffix(engine_path.suffix + ".tmp")
     try:
         with ZipFile(staging_engine, "w", ZIP_DEFLATED, compresslevel=5) as archive:
             archive.write(ROOT / "LICENSE", "licenses/Foo-Sonic-MIT.txt")
@@ -186,17 +181,10 @@ def build(sdk: Path, crt: Path) -> None:
                     )
                 with license_text:
                     archive.writestr("licenses/FFmpeg-GPL-3.0.txt", license_text.read())
-        with ZipFile(staging_source, "w", ZIP_STORED) as archive:
-            archive.write(inputs[FFMPEG_SOURCE], FFMPEG_SOURCE)
-            archive.write(inputs[FFMPEG_RECIPES], FFMPEG_RECIPES)
-            archive.write(ROOT / "docs/distribution.md", "README.md")
         staging_engine.replace(engine_path)
-        staging_source.replace(source_path)
     finally:
         staging_engine.unlink(missing_ok=True)
-        staging_source.unlink(missing_ok=True)
-    for path in (engine_path, source_path):
-        print(f"{digest(path)}  {path.name}")
+    print(f"{digest(engine_path)}  {engine_path.name}")
 
 
 def build_addon(suffix: str, note_name: str, note: str, wheel_pins: dict[str, str]) -> None:

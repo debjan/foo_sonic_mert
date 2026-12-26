@@ -181,6 +181,23 @@ def report_search_progress(message):
     print("Search progress", message, flush=True)
 
 
+def read_seed_manifest(manifest: Path) -> tuple[list[Path], list[Path]]:
+    """Read '+' liked and '-' disliked absolute seed paths from the component manifest."""
+    likes, dislikes = [], []
+    with manifest.open(encoding="utf-8-sig") as stream:
+        for row in stream:
+            line = row.rstrip("\r\n")
+            marker, separator, filename = line.partition("\t")
+            path = Path(filename)
+            if (not separator or marker not in {"+", "-"} or not filename or "\t" in filename
+                    or not path.is_absolute()):
+                raise ValueError("Foo Sonic MERT received an invalid seed list.")
+            (likes if marker == "+" else dislikes).append(path)
+    if not likes:
+        raise ValueError("Foo Sonic MERT received no tracks to find similarity for.")
+    return likes, dislikes
+
+
 def journey_plan(database: Path, manifest: Path, model: Path, *,
                  minimum=None, maximum=None, duration_file=None, auto_max=None, report=None,
                  allow_repeated_stops=False, device=None, no_boundaries=False,
@@ -225,6 +242,8 @@ def main() -> None:
     action.add_argument("--journey", type=Path, metavar="DESTINATION")
     action.add_argument("--journey-plan", action="store_true")
     action.add_argument("--discover", action="store_true")
+    parser.add_argument("--seeds", action="store_true",
+                        help="read a '+'/'-' seed manifest instead of a single seed audio file")
     parser.add_argument("--create-index", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
     parser.add_argument("--include-unindexed", action="store_true")
@@ -260,6 +279,11 @@ def main() -> None:
         parser.error("--include-unindexed requires --index-status")
     if args.boundaries and not args.index:
         parser.error("--boundaries requires --index")
+    if args.seeds and not (args.journey is None and not args.journey_plan and not args.index
+                           and not args.index_status and not args.backfill_boundaries
+                           and not args.retry_failed and not args.preview_cleanup
+                           and not args.apply_cleanup):
+        parser.error("--seeds requires a similarity or discovery search")
     workers = args.workers if args.workers is not None else DEFAULT_INDEX_WORKERS
     report = report_search_progress if args.report_search else None
     with args.log.open("w", encoding="utf-8", newline="\n") as log, redirect_stdout(log), redirect_stderr(log):
@@ -312,9 +336,14 @@ def main() -> None:
                         limit = TRACK_LIMIT if args.limit is None else args.limit
                         if not 1 <= limit <= MAX_TRACK_LIMIT:
                             raise ValueError(f"The number of similar tracks must be between 1 and {MAX_TRACK_LIMIT}.")
-                        matches = find_similar(args.database, args.input, model, limit,
+                        dislikes = ()
+                        source = args.input
+                        if args.seeds:
+                            source, dislikes = read_seed_manifest(args.input)
+                        matches = find_similar(args.database, source, model, limit,
                                                discover=args.discover, report=report,
-                                               candidate_paths=args.candidate_paths, device=args.device)
+                                               candidate_paths=args.candidate_paths, device=args.device,
+                                               dislikes=dislikes)
                         tracks = (match.path for match in matches)
                     write_playlist(args.output, map(str, tracks))
                 except (TrackError, OSError, ValueError, sqlite3.Error) as exc:

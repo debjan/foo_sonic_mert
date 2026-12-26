@@ -43,7 +43,10 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="count indexed tracks and cached errors")
     commands.add_parser("calibrate", help="refresh similarity thresholds from the indexed tracks")
     search = commands.add_parser("similar", help="find the closest indexed tracks")
-    search.add_argument("source", type=Path)
+    search.add_argument("source", type=Path, nargs="+",
+                        help="one or more reference tracks whose combined sound is matched")
+    search.add_argument("--dislike", type=Path, action="append", metavar="PATH",
+                        help="track to avoid; repeat to steer the search away from several tracks")
     search.add_argument("--limit", type=int, choices=range(1, MAX_TRACK_LIMIT + 1), default=TRACK_LIMIT,
                         metavar="N", help=f"number of matches, 1-{MAX_TRACK_LIMIT} (default: {TRACK_LIMIT})")
     search.add_argument("--discover", action="store_true",
@@ -53,27 +56,76 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def seed_query(likes: list[np.ndarray], dislikes=()) -> np.ndarray:
+    """Normalize a seed centroid, subtracting the centroid of disliked tracks if any."""
+    if not likes:
+        raise ValueError("Select at least one seed track.")
+    if len(likes) == 1 and not dislikes:
+        return np.asarray(likes[0], dtype="<f4")
+    centroids = []
+    for vectors in (likes, dislikes):
+        if not vectors:
+            continue
+        mean = np.mean(np.asarray(vectors, dtype=np.float64), axis=0)
+        norm = float(np.linalg.norm(mean))
+        if not np.isfinite(norm) or norm <= 1e-12:
+            raise ValueError("The seed tracks do not have a comparable sound.")
+        centroids.append(mean / norm)
+    query = centroids[0] if len(centroids) == 1 else centroids[0] - centroids[1]
+    norm = float(np.linalg.norm(query))
+    if not np.isfinite(norm) or norm <= 1e-12:
+        raise ValueError("The liked and disliked tracks cancel each other out.")
+    return (query / norm).astype("<f4", copy=False)
+
+
 def find_similar(database, source, model, limit, *, discover=False, report=None, candidate_paths=None,
-                 device=None):
-    source = source.absolute()
-    if not source.is_file():
-        raise ValueError(f"Seed is not an accessible file: {source}")
-    seed = Track.read(source)
+                 device=None, dislikes=()):
+    sources = [source] if isinstance(source, (str, Path)) else list(source)
+    if not sources:
+        raise ValueError("Select at least one seed track.")
+    likes = []
+    for path in sources:
+        absolute = Path(path).absolute()
+        if not absolute.is_file():
+            raise ValueError(f"Seed is not an accessible file: {absolute}")
+        likes.append(absolute)
+    disliked = []
+    for path in dislikes:
+        absolute = Path(path).absolute()
+        if not absolute.is_file():
+            raise ValueError(f"Disliked seed is not an accessible file: {absolute}")
+        disliked.append(absolute)
+    seed_tracks = [Track.read(path) for path in likes]
+    dislike_tracks = [Track.read(path) for path in disliked]
     pending = {}
     with open_catalog(database) as conn:
         conn.execute("BEGIN")
-        cached = lookup(conn, seed.key)
-        if cached and cached[:2] == (seed.mtime_ns, seed.size) and cached[2] is not None:
-            query = np.frombuffer(cached[2], dtype="<f4")
-        else:
+        embedder = None
+
+        def vector_for(track):
+            nonlocal embedder
+            cached = lookup(conn, track.key)
+            if cached and cached[:2] == (track.mtime_ns, track.size) and cached[2] is not None:
+                return np.frombuffer(cached[2], dtype="<f4")
             if report is not None:
-                report("Analyzing the reference track.")
-            embedder = Embedder(model, device=device)
-            require_model_pipeline(conn, model)
-            query = embedder.embed(seed.path)
+                report("Analyzing the reference track." if len(seed_tracks) + len(dislike_tracks) == 1
+                       else "Analyzing the selected tracks.")
+            if embedder is None:
+                embedder = Embedder(model, device=device)
+                require_model_pipeline(conn, model)
+            return embedder.embed(track.path)
+
+        like_vectors = [np.asarray(vector_for(track), dtype=np.float32) for track in seed_tracks]
+        dislike_vectors = [np.asarray(vector_for(track), dtype=np.float32) for track in dislike_tracks]
+        query = seed_query(like_vectors, dislike_vectors)
+        omitted_keys = {track.key for track in (*seed_tracks, *dislike_tracks)}
+        omit = next(iter(omitted_keys)) if len(omitted_keys) == 1 else omitted_keys
+        discovery_seeds = None
+        if len(seed_tracks) > 1 or dislike_tracks:
+            discovery_seeds = list(zip(likes, like_vectors))
         if candidate_paths is not None:
             load_similarity_paths(conn, candidate_paths)
-            ranked = ranked_neighbors(conn, query, seed.key, None, filtered=True, report=report)
+            ranked = ranked_neighbors(conn, query, omit, None, filtered=True, report=report)
             if not discover:
                 accessible = (match for match in ranked if isfile(match.path))
                 matches = list(islice(accessible, limit))
@@ -81,18 +133,20 @@ def find_similar(database, source, model, limit, *, discover=False, report=None,
                 if report is not None:
                     report("Applying variety filters to the ranked candidates.")
                 shortlist = stratified_shortlist(ranked, limit)
-                matches = select_discovery(source, query, with_embeddings(conn, shortlist), limit=limit,
-                                           fill=True, database=database, pending=pending)
+                matches = select_discovery(likes[0], query, with_embeddings(conn, shortlist), limit=limit,
+                                           fill=True, database=database, pending=pending,
+                                           seed_vectors=discovery_seeds)
         else:
             if discover:
-                ranked = neighbors(conn, query, seed.key, shortlist_depth(limit), report=report)
+                ranked = neighbors(conn, query, omit, shortlist_depth(limit), report=report)
                 candidates = list(with_embeddings(conn, stratified_shortlist(ranked, limit)))
                 if report is not None:
                     report(f"Applying variety filters to a shortlist of {len(candidates)} candidates.")
-                matches = select_discovery(source, query, candidates, limit=limit,
-                                           database=database, pending=pending)
+                matches = select_discovery(likes[0], query, candidates, limit=limit,
+                                           database=database, pending=pending,
+                                           seed_vectors=discovery_seeds)
             else:
-                matches = neighbors(conn, query, seed.key, limit, report=report)
+                matches = neighbors(conn, query, omit, limit, report=report)
     save_recordings(database, pending)
     return matches
 
@@ -104,7 +158,7 @@ def with_embeddings(conn, matches):
 
 def search_catalog(args: argparse.Namespace) -> None:
     matches = find_similar(args.db, args.source, args.model, args.limit, discover=args.discover,
-                           device=args.device)
+                           device=args.device, dislikes=args.dislike or ())
     if args.m3u8:
         write_playlist(args.m3u8, (match.path for match in matches))
     if args.json:

@@ -420,7 +420,8 @@ def select_discovery(source: Path, source_vector: np.ndarray,
                      fill: bool = False, database: Path | None = None,
                      pending: dict | None = None,
                      thresholds: Thresholds | None = None,
-                     mean: np.ndarray | None = None) -> list[Neighbor]:
+                     mean: np.ndarray | None = None,
+                     seed_vectors: Iterable[tuple[Path, np.ndarray]] | None = None) -> list[Neighbor]:
     if not (ffprobe := decoder_binary("ffprobe")):
         raise ValueError("Discovery requires FFprobe to read artist and album tags.")
     if thresholds is None:
@@ -430,7 +431,7 @@ def select_discovery(source: Path, source_vector: np.ndarray,
     read = RecordingReader(lambda path, probe_duration=False: read_recording(path, ffprobe), database, pending)
     try:
         return _select(read, source, source_vector, candidates, limit=limit, fill=fill,
-                       thresholds=thresholds, mean=mean)
+                       thresholds=thresholds, mean=mean, seed_vectors=seed_vectors)
     finally:
         read.close()
 
@@ -438,12 +439,19 @@ def select_discovery(source: Path, source_vector: np.ndarray,
 def _select(read, source: Path, source_vector: np.ndarray,
             candidates: Iterable[tuple[Neighbor, np.ndarray]], *, limit: int, fill: bool,
             thresholds: Thresholds = DEFAULT_THRESHOLDS,
-            mean: np.ndarray | None = None) -> list[Neighbor]:
+            mean: np.ndarray | None = None,
+            seed_vectors: Iterable[tuple[Path, np.ndarray]] | None = None) -> list[Neighbor]:
     artists, albums = Counter(), Counter()
     pool, reserve, seen = [], [], []
-    seed = read(source)
-    if seed is not None:
-        seen.append((seed, source_vector))
+    if seed_vectors is None:
+        seed = read(source)
+        if seed is not None:
+            seen.append((seed, source_vector))
+    else:
+        for seed_path, seed_vector in seed_vectors:
+            seed = read(seed_path)
+            if seed is not None:
+                seen.append((seed, seed_vector))
     pool_limit = limit + max(limit // 2, EXTRA_CANDIDATES)
 
     with ThreadPoolExecutor(max_workers=4) as workers:

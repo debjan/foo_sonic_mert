@@ -657,11 +657,21 @@ def load_similarity_paths(conn: sqlite3.Connection, manifest: Path) -> None:
                          ((path_key(path),) for path in paths if path.is_absolute()))
 
 
-def ranked_neighbors(conn: sqlite3.Connection, query: np.ndarray, omit_key: str, limit: int | None,
-                     *, report=None, filtered=False) -> Iterator[Neighbor]:
+def ranked_neighbors(conn: sqlite3.Connection, query: np.ndarray, omit_key: str | Iterable[str],
+                     limit: int | None, *, report=None, filtered=False) -> Iterator[Neighbor]:
     best = []
     batches = []
-    selection = "FROM tracks t WHERE t.embedding IS NOT NULL AND t.path_key <> ?"
+    keys = [omit_key] if isinstance(omit_key, str) else list(omit_key)
+    selection = "FROM tracks t WHERE t.embedding IS NOT NULL"
+    parameters: tuple[str, ...] = ()
+    if len(keys) == 1:
+        selection += " AND t.path_key <> ?"
+        parameters = (keys[0],)
+    elif keys:
+        conn.execute("DROP TABLE IF EXISTS temp.omitted_seed_keys")
+        conn.execute("CREATE TEMP TABLE omitted_seed_keys (path_key TEXT PRIMARY KEY) WITHOUT ROWID")
+        conn.executemany("INSERT OR IGNORE INTO omitted_seed_keys VALUES (?)", ((key,) for key in keys))
+        selection += " AND t.path_key NOT IN (SELECT path_key FROM omitted_seed_keys)"
     if filtered:
         # Resolve keys through the covering index before reading embeddings in row order.
         selection += """
@@ -669,7 +679,7 @@ def ranked_neighbors(conn: sqlite3.Connection, query: np.ndarray, omit_key: str,
                 SELECT ix.id FROM similarity_paths p CROSS JOIN tracks ix ON ix.path_key = p.path_key
             )
         """
-    for rows in embedding_batches(conn, selection, (omit_key,), report=report):
+    for rows in embedding_batches(conn, selection, parameters, report=report):
         ids = np.fromiter((row[0] for row in rows), dtype=np.int64, count=len(rows))
         matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(-1, DIMENSIONS)
         scores = np.einsum("ij,j->i", matrix, query)
@@ -694,5 +704,6 @@ def neighbor_rows(conn, ranking):
         yield Neighbor(path, min(1.0, max(-1.0, -negative_score)))
 
 
-def neighbors(conn: sqlite3.Connection, query: np.ndarray, omit_key: str, limit: int, *, report=None) -> list[Neighbor]:
+def neighbors(conn: sqlite3.Connection, query: np.ndarray, omit_key: str | Iterable[str], limit: int,
+              *, report=None) -> list[Neighbor]:
     return list(ranked_neighbors(conn, query, omit_key, limit, report=report))

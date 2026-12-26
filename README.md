@@ -29,8 +29,9 @@ The component and engine are kept separate.
 
 ## Usage
 
-- After indexing, right-click tracks and choose **Foo Sonic MERT -> Find 20 similar tracks**.
-- Choose **Discover similar tracks** for a more varied set of results.
+- After indexing, right-click tracks and choose **Foo Sonic MERT -> Find 20 similar tracks**. Selecting several tracks searches for their combined sound.
+- Choose **More like this, less like that…** to mark selected tracks as Like or Dislike and steer the search away from unwanted sounds.
+- Choose **Discover similar tracks** for a more varied set of results (also works with several selected tracks).
 - Select two or more tracks and choose **Create sonic journey** to build a route between them.
 - Use **Playback -> Foo Sonic MERT -> DJ Stretch** to add automatic transitions during playback.
 - Open **Library -> Foo Sonic MERT -> Index status** to review coverage, retry failed files or clean up unavailable paths.
@@ -49,9 +50,10 @@ uv run python -m foo_sonic status
 uv run python -m foo_sonic --db {db-path} index 'D:\Music' --workers 4
 uv run python -m foo_sonic --db {db-path} backfill-boundaries --workers 4
 uv run python -m foo_sonic --db {db-path} similar 'D:\Music\track.flac' --limit 5 --json
+uv run python -m foo_sonic --db {db-path} similar 'D:\Music\like1.flac' 'D:\Music\like2.flac' --dislike 'D:\Music\avoid.flac'
 ```
 
-`index` scans files and directories recursively; pass `--boundaries` to compute journey boundary vectors during the same pass. `backfill-boundaries` computes missing start/end vectors for already indexed tracks without re-embedding them. `status` reports catalog coverage, errors and boundary backfill progress. `similar` returns the nearest indexed tracks; use `--discover` for results varied across artists, albums and sound.
+`index` scans files and directories recursively; pass `--boundaries` to compute journey boundary vectors during the same pass. `backfill-boundaries` computes missing start/end vectors for already indexed tracks without re-embedding them. `status` reports catalog coverage, errors and boundary backfill progress. `similar` returns the nearest indexed tracks; pass several seed tracks to match their combined sound, add `--dislike` to steer away from a track, or use `--discover` for results varied across artists, albums and sound.
 
 ## Optional GPU acceleration
 
