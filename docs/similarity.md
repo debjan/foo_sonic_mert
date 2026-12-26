@@ -65,7 +65,10 @@ When you ask for tracks similar to a reference song:
 ### Several seeds and "more like this, less like that"
 
 - **Selection centroid:** When you select several tracks, Foo Sonic MERT averages their fingerprints into one direction and finds tracks closest to that combined sound. All selected reference tracks are excluded from the results.
-- **Likes and dislikes:** Choose **More like this, less like that…** to mark selected tracks as **Like** or **Dislike**. The search direction is the centroid of the liked tracks minus the centroid of the disliked tracks (a *Rocchio* query), so results lean toward the liked sound and away from the disliked one. At least one track must stay set to Like.
+- **Likes and dislikes:** Choose **More like this, less like that…** to mark selected tracks as **Like** or **Dislike**. At least one track must stay set to Like. The **Balanced blend (Rocchio)** ranking (the default) forms the search direction from the centroid of the liked tracks minus the centroid of the disliked tracks, so results lean toward the liked sound and away from the disliked one.
+- **Match each liked sound (with variety):** The alternative ranking scores every track against each liked seed individually using a low-temperature soft-max attraction, then subtracts a penalty for similarity to the nearest disliked track. Tracks close to a disliked seed are vetoed outright; the veto threshold is calibrated from the catalog and can be overridden on the command line. All liked and disliked seed tracks are excluded, and the best candidates are reordered with maximal marginal relevance (MMR) on centered fingerprints so several liked sounds and varied directions are represented. The catalog is still scanned in bounded batches and only a small candidate pool is kept in memory.
+
+On the command line the default stays `--ranking rocchio`; pass `--ranking multi-seed` to use individual seed matching. For that mode `--diversity` sets the MMR variety weight (default `0.25`, `0` disables variety) and `--veto-threshold` overrides the calibrated dislike veto.
 
 > Because the exact meaning of a score like `0.85` depends on the AI model and how varied your library is, relative order matters more than the raw number. A score of `0.85` in a jazz-only collection means something different than `0.85` in a mix of classical, metal, and techno.
 

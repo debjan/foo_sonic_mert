@@ -312,6 +312,10 @@ std::vector<std::string> find_neighbors(const SearchRequest& request,
     std::vector<std::wstring> options;
     append_device_option(options, request.device);
     if (request.discovery) options.emplace_back(L"--discover");
+    if (request.ranking == SearchRanking::multi_seed) {
+        options.emplace_back(L"--ranking");
+        options.emplace_back(L"multi-seed");
+    }
     if (report) options.emplace_back(L"--report-search");
     if (write_candidates) {
         if (!write_manifest(files.manifest, write_candidates)) return {};

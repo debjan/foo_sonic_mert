@@ -122,7 +122,7 @@ BEGIN
     PUSHBUTTON    "Cancel", IDCANCEL, 211, 86, 55, 16
 END
 
-IDD_SIMILARITY_SEEDS DIALOGEX 0, 0, 348, 232
+IDD_SIMILARITY_SEEDS DIALOGEX 0, 0, 348, 296
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Foo Sonic MERT - More like this, less like that"
 FONT 9, "Segoe UI"
@@ -131,6 +131,10 @@ BEGIN
     LISTBOX       IDC_SEED_TRACKS, 10, 32, 328, 148, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON    "Toggle &role", IDC_SEED_TOGGLE, 10, 188, 74, 16
     LTEXT         "", IDC_SEED_SUMMARY, 92, 191, 156, 10
-    DEFPUSHBUTTON "Find tracks", IDOK, 224, 208, 55, 16
-    PUSHBUTTON    "Cancel", IDCANCEL, 283, 208, 55, 16
+    LTEXT         "Ranking", -1, 10, 212, 80, 10
+    AUTORADIOBUTTON "&Balanced blend (Rocchio) - combine all Like and Dislike tracks", IDC_SEED_RANK_ROCCHIO, 10, 224, 328, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Match each li&ked sound (with variety)", IDC_SEED_RANK_MULTI, 10, 236, 328, 10, WS_TABSTOP
+    LTEXT         "Balanced blend follows one combined sound. Individual matching follows each liked sound, avoids disliked tracks, and adds variety.", -1, 10, 250, 328, 18
+    DEFPUSHBUTTON "Find tracks", IDOK, 224, 272, 55, 16
+    PUSHBUTTON    "Cancel", IDCANCEL, 283, 272, 55, 16
 END

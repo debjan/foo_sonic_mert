@@ -18,8 +18,10 @@ from .catalog import (
     require_model_pipeline, write_playlist,
 )
 from .discovery import (
-    MAX_TRACK_LIMIT, TRACK_LIMIT, save_recordings, select_discovery, shortlist_depth, stratified_shortlist,
+    MAX_TRACK_LIMIT, TRACK_LIMIT, catalog_mean, save_recordings, select_discovery, shortlist_depth,
+    stratified_shortlist,
 )
+from .ranking import DEFAULT_DIVERSITY_WEIGHT, RANKINGS, rank_multiseed
 
 
 def parser() -> argparse.ArgumentParser:
@@ -51,6 +53,12 @@ def parser() -> argparse.ArgumentParser:
                         metavar="N", help=f"number of matches, 1-{MAX_TRACK_LIMIT} (default: {TRACK_LIMIT})")
     search.add_argument("--discover", action="store_true",
                          help="vary artists, albums and sound among similar tracks")
+    search.add_argument("--ranking", choices=RANKINGS, default="rocchio",
+                        help="seed ranking: balanced Rocchio blend (default) or per-seed matching")
+    search.add_argument("--diversity", type=float,
+                        help=f"MMR variety weight for --ranking multi-seed, 0-1 (default: {DEFAULT_DIVERSITY_WEIGHT})")
+    search.add_argument("--veto-threshold", type=float,
+                        help="dislike cosine veto threshold for --ranking multi-seed (default: calibrated)")
     search.add_argument("--json", action="store_true", help="emit JSON rather than text")
     search.add_argument("--m3u8", type=Path, help="create a playlist for foobar2000")
     return cli
@@ -79,7 +87,11 @@ def seed_query(likes: list[np.ndarray], dislikes=()) -> np.ndarray:
 
 
 def find_similar(database, source, model, limit, *, discover=False, report=None, candidate_paths=None,
-                 device=None, dislikes=()):
+                 device=None, dislikes=(), ranking="rocchio", diversity=None, veto_threshold=None):
+    if ranking not in RANKINGS:
+        raise ValueError(f"Unknown ranking mode: {ranking}")
+    if ranking == "multi-seed" and discover:
+        raise ValueError("Multi-seed ranking cannot be combined with discovery.")
     sources = [source] if isinstance(source, (str, Path)) else list(source)
     if not sources:
         raise ValueError("Select at least one seed track.")
@@ -117,8 +129,18 @@ def find_similar(database, source, model, limit, *, discover=False, report=None,
 
         like_vectors = [np.asarray(vector_for(track), dtype=np.float32) for track in seed_tracks]
         dislike_vectors = [np.asarray(vector_for(track), dtype=np.float32) for track in dislike_tracks]
-        query = seed_query(like_vectors, dislike_vectors)
         omitted_keys = {track.key for track in (*seed_tracks, *dislike_tracks)}
+        if ranking == "multi-seed":
+            if candidate_paths is not None:
+                load_similarity_paths(conn, candidate_paths)
+            variety = DEFAULT_DIVERSITY_WEIGHT if diversity is None else diversity
+            mean = catalog_mean(database) if variety > 0 else None
+            return rank_multiseed(
+                conn, like_vectors, dislike_vectors, omitted_keys, limit,
+                diversity=variety, veto_threshold=veto_threshold,
+                filtered=candidate_paths is not None, mean=mean, report=report,
+            )
+        query = seed_query(like_vectors, dislike_vectors)
         omit = next(iter(omitted_keys)) if len(omitted_keys) == 1 else omitted_keys
         discovery_seeds = None
         if len(seed_tracks) > 1 or dislike_tracks:
@@ -157,8 +179,11 @@ def with_embeddings(conn, matches):
 
 
 def search_catalog(args: argparse.Namespace) -> None:
+    if args.ranking != "multi-seed" and (args.diversity is not None or args.veto_threshold is not None):
+        raise ValueError("--diversity and --veto-threshold require --ranking multi-seed.")
     matches = find_similar(args.db, args.source, args.model, args.limit, discover=args.discover,
-                           device=args.device, dislikes=args.dislike or ())
+                           device=args.device, dislikes=args.dislike or (), ranking=args.ranking,
+                           diversity=args.diversity, veto_threshold=args.veto_threshold)
     if args.m3u8:
         write_playlist(args.m3u8, (match.path for match in matches))
     if args.json:

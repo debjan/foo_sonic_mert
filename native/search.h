@@ -15,6 +15,8 @@ inline constexpr unsigned default_neighbor_count = 20;
 inline constexpr unsigned max_neighbor_count = 100;
 inline constexpr unsigned default_index_workers = 4;
 
+enum class SearchRanking { rocchio, multi_seed };
+
 struct SearchRequest {
     std::filesystem::path root;
     std::filesystem::path database;
@@ -23,6 +25,7 @@ struct SearchRequest {
     bool discovery = false;
     unsigned limit = default_neighbor_count;
     std::wstring device;
+    SearchRanking ranking = SearchRanking::rocchio;
 };
 
 inline constexpr unsigned default_intermediate_tracks = 9;

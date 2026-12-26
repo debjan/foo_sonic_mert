@@ -244,6 +244,8 @@ def main() -> None:
     action.add_argument("--discover", action="store_true")
     parser.add_argument("--seeds", action="store_true",
                         help="read a '+'/'-' seed manifest instead of a single seed audio file")
+    parser.add_argument("--ranking", choices=("rocchio", "multi-seed"),
+                        help="seed ranking: balanced Rocchio blend (default) or per-seed matching")
     parser.add_argument("--create-index", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
     parser.add_argument("--include-unindexed", action="store_true")
@@ -284,6 +286,11 @@ def main() -> None:
                            and not args.retry_failed and not args.preview_cleanup
                            and not args.apply_cleanup):
         parser.error("--seeds requires a similarity or discovery search")
+    if args.ranking is not None and not (args.journey is None and not args.journey_plan and not args.index
+                                         and not args.index_status and not args.backfill_boundaries
+                                         and not args.retry_failed and not args.preview_cleanup
+                                         and not args.apply_cleanup):
+        parser.error("--ranking requires a similarity or discovery search")
     workers = args.workers if args.workers is not None else DEFAULT_INDEX_WORKERS
     report = report_search_progress if args.report_search else None
     with args.log.open("w", encoding="utf-8", newline="\n") as log, redirect_stdout(log), redirect_stderr(log):
@@ -343,7 +350,7 @@ def main() -> None:
                         matches = find_similar(args.database, source, model, limit,
                                                discover=args.discover, report=report,
                                                candidate_paths=args.candidate_paths, device=args.device,
-                                               dislikes=dislikes)
+                                               dislikes=dislikes, ranking=args.ranking or "rocchio")
                         tracks = (match.path for match in matches)
                     write_playlist(args.output, map(str, tracks))
                 except (TrackError, OSError, ValueError, sqlite3.Error) as exc:

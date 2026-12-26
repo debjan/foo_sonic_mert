@@ -20,7 +20,7 @@
 #include <string_view>
 #include <utility>
 
-DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.1", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
+DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.2", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
 VALIDATE_COMPONENT_FILENAME("foo_sonic_mert.dll");
 
 namespace {
@@ -213,6 +213,7 @@ struct SeedChoiceDialog {
     modal_dialog_scope modal;
     fb2k::CCoreDarkModeHooks theme;
     std::vector<SeedChoice> seeds;
+    sonic::SearchRanking ranking = sonic::SearchRanking::rocchio;
     std::exception_ptr error;
 };
 
@@ -261,6 +262,9 @@ INT_PTR CALLBACK seed_choices_proc(HWND window, UINT message, WPARAM wparam, LPA
             }
             SendDlgItemMessageW(window, IDC_SEED_TRACKS, LB_SETCURSEL, 0, 0);
             update_seed_summary(window, *state);
+            CheckRadioButton(window, IDC_SEED_RANK_ROCCHIO, IDC_SEED_RANK_MULTI,
+                state->ranking == sonic::SearchRanking::multi_seed
+                    ? IDC_SEED_RANK_MULTI : IDC_SEED_RANK_ROCCHIO);
         } catch (...) {
             state->error = std::current_exception();
             EndDialog(window, IDCANCEL);
@@ -292,6 +296,9 @@ INT_PTR CALLBACK seed_choices_proc(HWND window, UINT message, WPARAM wparam, LPA
                 SetFocus(GetDlgItem(window, IDC_SEED_TRACKS));
                 return TRUE;
             }
+            state->ranking = IsDlgButtonChecked(window, IDC_SEED_RANK_MULTI) == BST_CHECKED
+                ? sonic::SearchRanking::multi_seed
+                : sonic::SearchRanking::rocchio;
             EndDialog(window, IDOK);
             return TRUE;
         }
@@ -303,16 +310,18 @@ INT_PTR CALLBACK seed_choices_proc(HWND window, UINT message, WPARAM wparam, LPA
     return FALSE;
 }
 
-bool edit_seed_choices(std::vector<SeedChoice>& seeds) {
+bool edit_seed_choices(std::vector<SeedChoice>& seeds, sonic::SearchRanking& ranking) {
     if (!ModalDialogPrologue()) return false;
     SeedChoiceDialog state;
     state.seeds = std::move(seeds);
+    state.ranking = ranking;
     const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_SIMILARITY_SEEDS),
         core_api::get_main_window(), seed_choices_proc, reinterpret_cast<LPARAM>(&state));
     if (state.error) std::rethrow_exception(state.error);
     if (result == -1) throw std::runtime_error("Could not open the seed selection dialog.");
     if (result != IDOK) return false;
     seeds = std::move(state.seeds);
+    ranking = state.ranking;
     return true;
 }
 
@@ -721,7 +730,7 @@ public:
         switch (index) {
             case journey: out = "Arrange the selected tracks and connect them using the Foo Sonic MERT index."; break;
             case discovery: out = "Find similar tracks with more variety across artists and albums."; break;
-            case rocchio: out = "Choose selected tracks to seek or avoid, then find tracks matching the combined sound."; break;
+            case rocchio: out = "Choose selected tracks to seek or avoid, then find tracks matching their combined sound or each individual liked sound."; break;
             case index_selection: out = "Add selected files to the Foo Sonic MERT index and reuse unchanged entries."; break;
             case edit_filter: out = "Limit both Foo Sonic MERT similarity searches with a foobar2000 Media Library query."; break;
             default: out = "Find similar tracks in the Foo Sonic MERT index and open them in a new playlist. With several tracks selected, matches their combined sound."; break;
@@ -822,7 +831,9 @@ public:
                         auto [path, label] = selected_track(tracks[i], title);
                         seeds.push_back({std::move(path), std::move(label), true});
                     }
-                    if (!edit_seed_choices(seeds)) return;
+                    sonic::SearchRanking ranking = sonic::SearchRanking::rocchio;
+                    if (!edit_seed_choices(seeds, ranking)) return;
+                    request.ranking = ranking;
                     unsigned liked = 0, disliked = 0;
                     for (auto& seed : seeds) {
                         if (seed.like) {

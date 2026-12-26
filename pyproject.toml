@@ -19,7 +19,7 @@ include = ["foo_sonic/audio.py", "tests/test_journey.py", "tests/test_device.py"
 invalid-argument-type = "ignore"
 
 [[tool.ty.overrides]]
-include = ["tests/test_journey.py"]
+include = ["tests/test_journey.py", "tests/test_discovery.py"]
 [tool.ty.overrides.rules]
 not-subscriptable = "ignore"
 
