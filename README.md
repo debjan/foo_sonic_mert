@@ -40,6 +40,8 @@ After indexing, use **Index new or changed tracks** again to process new or chan
 
 Enable **Calculate boundary vectors** under **Preferences -> Advanced -> Tools -> Foo Sonic MERT** to compute start/end journey vectors during indexing; otherwise they can be computed on demand from **Index status**. (They help journeys choose tracks that connect naturally at the actual transition point)
 
+[More details and overview](docs/overview.md)
+
 ## Command line
 
 From a development checkout:
