@@ -11,25 +11,25 @@ BEGIN
     CONTROL         "", IDC_JOURNEY_TRACKS, "SysListView32",
                     WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER,
                     8, 23, 354, 128
-    PUSHBUTTON      "Move &up", IDC_JOURNEY_UP, 8, 158, 56, 16
-    PUSHBUTTON      "Move &down", IDC_JOURNEY_DOWN, 68, 158, 60, 16
-    LTEXT           "&Tracks to next", -1, 146, 161, 60, 10
-    COMBOBOX        IDC_JOURNEY_COUNT, 212, 158, 47, 96, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON      "Apply to &all gaps", IDC_JOURNEY_APPLY_ALL, 270, 158, 92, 16
-    CONTROL         "&Auto", IDC_JOURNEY_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 181, 37, 13
-    LTEXT           "Maximum added per pair", -1, 52, 183, 96, 10
-    COMBOBOX        IDC_JOURNEY_AUTO_MAX, 150, 179, 45, 96, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX    "Use boundary &vectors", IDC_JOURNEY_BOUNDARIES, 8, 198, 108, 12, WS_TABSTOP
-    LTEXT           "Boundary &weight (0-1)", -1, 122, 200, 90, 10
-    EDITTEXT        IDC_JOURNEY_BOUNDARY_WEIGHT, 216, 197, 38, 14, ES_AUTOHSCROLL
+    PUSHBUTTON      "Move up", IDC_JOURNEY_UP, 8, 158, 56, 16
+    PUSHBUTTON      "Move down", IDC_JOURNEY_DOWN, 68, 158, 60, 16
+    LTEXT           "Tracks between:", -1, 152, 164, 66, 10
+    COMBOBOX        IDC_JOURNEY_COUNT, 210, 161, 45, 96, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Apply to all gaps", IDC_JOURNEY_APPLY_ALL, 270, 158, 92, 16
+    CONTROL         "Auto", IDC_JOURNEY_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 181, 37, 13
+    LTEXT           "Maximum intermediate tracks per pair:", -1, 84, 183, 152, 10
+    COMBOBOX        IDC_JOURNEY_AUTO_MAX, 210, 179, 45, 96, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "Use boundary vectors", IDC_JOURNEY_BOUNDARIES, 8, 198, 108, 12, WS_TABSTOP
+    LTEXT           "Boundary weight (0-1):", -1, 132, 200, 90, 10
+    EDITTEXT        IDC_JOURNEY_BOUNDARY_WEIGHT, 210, 197, 38, 14, ES_AUTOHSCROLL
     LTEXT           "Default 0.2.", IDC_JOURNEY_BOUNDARY_HELP, 258, 200, 104, 10
     GROUPBOX        "Intermediate track duration (m:ss or seconds)", -1, 8, 217, 354, 47
-    LTEXT           "M&inimum", -1, 17, 233, 38, 10
+    LTEXT           "Minimum:", -1, 17, 234, 38, 10
     EDITTEXT        IDC_JOURNEY_MIN_DURATION, 58, 230, 56, 14, ES_AUTOHSCROLL
-    LTEXT           "Ma&ximum", -1, 127, 233, 38, 10
+    LTEXT           "Maximum:", -1, 127, 234, 38, 10
     EDITTEXT        IDC_JOURNEY_MAX_DURATION, 168, 230, 56, 14, ES_AUTOHSCROLL
     LTEXT           "Leave either field blank for no limit.", IDC_JOURNEY_DURATION_HELP, 17, 249, 334, 10
-    PUSHBUTTON      "&Preview route", IDC_JOURNEY_PREVIEW, 8, 271, 82, 16
+    PUSHBUTTON      "Preview route", IDC_JOURNEY_PREVIEW, 8, 271, 82, 16
     LTEXT           "Calculate the playback order before creating the playlist.",
                     IDC_JOURNEY_PREVIEW_STATUS, 98, 274, 264, 11
     LISTBOX         IDC_JOURNEY_PREVIEW_TRACKS, 8, 294, 354, 67,

@@ -36,11 +36,13 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="component.cpp" />
+    <ClCompile Include="dialog_style.cpp" />
     <ClCompile Include="dj_stretch.cpp" />
     <ClCompile Include="index_dialog.cpp" />
     <ClCompile Include="journey_dialog.cpp" />
     <ClCompile Include="native_audio.cpp" />
     <ClCompile Include="search.cpp" />
+    <ClInclude Include="dialog_style.h" />
     <ClInclude Include="journey_dialog.h" />
     <ClInclude Include="dj_stretch.h" />
     <ClInclude Include="index_dialog.h" />

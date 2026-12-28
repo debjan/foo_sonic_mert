@@ -2,6 +2,7 @@
 #include <foobar2000/SDK/coreDarkMode.h>
 #include <commctrl.h>
 
+#include "dialog_style.h"
 #include "journey_dialog.h"
 #include "resource.h"
 
@@ -16,12 +17,17 @@ namespace sonic {
 namespace {
 
 struct DialogState {
-    std::vector<JourneyEntry>& entries;
-    JourneyOptions& settings;
-    metadb_handle_list& preview_tracks;
-    const PreviewJourney& preview;
+    DialogState(std::vector<JourneyEntry> entries_, JourneyOptions settings_, PreviewJourney preview_,
+                JourneyAccepted accepted_)
+        : entries(std::move(entries_)), settings(std::move(settings_)), preview(std::move(preview_)),
+          accepted(std::move(accepted_)) {}
+
+    std::vector<JourneyEntry> entries;
+    JourneyOptions settings;
+    metadb_handle_list preview_tracks;
+    PreviewJourney preview;
+    JourneyAccepted accepted;
     fb2k::CCoreDarkModeHooks theme;
-    modal_dialog_scope modal;
     std::exception_ptr error;
     bool ready = false;
 };
@@ -224,7 +230,7 @@ void show_preview(HWND window, DialogState& state) {
     if (!read_durations(window, state.settings.durations)) return;
     if (!read_boundaries(window, state.settings)) return;
     if (state.preview_tracks.get_count() == 0 &&
-        !state.preview(window, state.settings, state.preview_tracks)) return;
+        !state.preview(window, state.entries, state.settings, state.preview_tracks)) return;
     const auto count = state.preview_tracks.get_count();
     const auto added = count - state.entries.size();
     const auto summary = std::to_wstring(count) + L" tracks, " + std::to_wstring(added) + L" added";
@@ -244,16 +250,16 @@ void show_preview(HWND window, DialogState& state) {
 }
 
 void initialize(HWND window, DialogState& state) {
-    state.modal.initialize(window);
     // foobar2000 may replace the list control while applying its theme.
     state.theme.AddDialogWithControls(window);
+    apply_subtle_borders(window);
     const auto list = GetDlgItem(window, IDC_JOURNEY_TRACKS);
     ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     RECT extent{}, gap_column{0, 0, 66, 0};
     GetClientRect(list, &extent);
     MapDialogRect(window, &gap_column);
     wchar_t track_heading[] = L"Track";
-    wchar_t count_heading[] = L"Tracks to next";
+    wchar_t count_heading[] = L"Between";
     LVCOLUMNW column{};
     column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
     column.cx = extent.right - gap_column.right - GetSystemMetrics(SM_CXVSCROLL);
@@ -301,14 +307,32 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     if (message == WM_INITDIALOG) {
         state = reinterpret_cast<DialogState*>(lparam);
         SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
-    }
-    if (!state) return FALSE;
-    try {
-        if (message == WM_INITDIALOG) {
+        modeless_dialog_manager::g_add(window);
+        try {
             initialize(window, *state);
-            return TRUE;
+        } catch (...) {
+            state->error = std::current_exception();
         }
-        if (!state->ready || (message != WM_NOTIFY && message != WM_COMMAND)) return FALSE;
+        return TRUE;
+    }
+    if (message == WM_DESTROY) {
+        modeless_dialog_manager::g_remove(window);
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        if (state) {
+            SetWindowLongPtrW(window, DWLP_USER, 0);
+            delete state;
+        }
+        return FALSE;
+    }
+    if (!state || !state->ready) return FALSE;
+    if (message == WM_CLOSE) {
+        DestroyWindow(window);
+        return TRUE;
+    }
+    if (message != WM_NOTIFY && message != WM_COMMAND) return FALSE;
+    try {
         const auto list = GetDlgItem(window, IDC_JOURNEY_TRACKS);
         const int row = ListView_GetNextItem(list, -1, LVNI_SELECTED);
         auto& entries = state->entries;
@@ -354,8 +378,27 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         if (command == IDOK && (!read_durations(window, state->settings.durations) ||
                                 !read_boundaries(window, state->settings))) return TRUE;
-        if (command == IDOK || command == IDCANCEL) {
-            EndDialog(window, command);
+        if (command == IDOK) {
+            last_duration_range.set({save_bound(state->settings.durations.minimum),
+                                     save_bound(state->settings.durations.maximum)});
+            last_boundary_enabled.set(state->settings.use_boundaries ? 1 : 0);
+            last_boundary_weight.set(static_cast<int>(state->settings.boundary_weight * 10000.0 + 0.5));
+            auto accepted_entries = std::move(state->entries);
+            auto accepted_settings = state->settings;
+            auto accepted_preview = std::move(state->preview_tracks);
+            auto accepted = std::move(state->accepted);
+            DestroyWindow(window);
+            if (accepted) {
+                try {
+                    accepted(std::move(accepted_entries), accepted_settings, std::move(accepted_preview));
+                } catch (const std::exception& error) {
+                    popup_message::g_show(error.what(), "Foo Sonic MERT", popup_message::icon_error);
+                }
+            }
+            return TRUE;
+        }
+        if (command == IDCANCEL) {
+            DestroyWindow(window);
             return TRUE;
         }
         if (row < 0) return FALSE;
@@ -393,18 +436,21 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             return TRUE;
         }
         return FALSE;
+    } catch (const std::exception& error) {
+        const auto message = pfc::stringcvt::string_wide_from_utf8(error.what());
+        MessageBoxW(window, message.get_ptr(), L"Foo Sonic MERT", MB_OK | MB_ICONERROR);
+        DestroyWindow(window);
+        return TRUE;
     } catch (...) {
-        state->error = std::current_exception();
-        EndDialog(window, IDCANCEL);
+        DestroyWindow(window);
         return TRUE;
     }
 }
 
 }
 
-bool edit_journey(std::vector<JourneyEntry>& entries, JourneyOptions& settings,
-                  metadb_handle_list& preview_tracks, const PreviewJourney& preview) {
-    if (!ModalDialogPrologue()) return false;
+void edit_journey(std::vector<JourneyEntry> entries, JourneyOptions settings,
+                  PreviewJourney preview, JourneyAccepted on_accept) {
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&controls);
     const auto saved = last_duration_range.get();
@@ -415,16 +461,19 @@ bool edit_journey(std::vector<JourneyEntry>& entries, JourneyOptions& settings,
     const auto stored_weight = last_boundary_weight.get();
     settings.use_boundaries = last_boundary_enabled.get() != 0;
     settings.boundary_weight = (stored_weight < 0 ? 0 : stored_weight > 10000 ? 10000 : stored_weight) / 10000.0;
-    DialogState state{entries, settings, preview_tracks, preview};
-    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_JOURNEY),
-        core_api::get_main_window(), dialog_proc, reinterpret_cast<LPARAM>(&state));
-    if (state.error) std::rethrow_exception(state.error);
-    if (result == -1) throw std::runtime_error("Could not open the sonic journey dialog.");
-    if (result != IDOK) return false;
-    last_duration_range.set({save_bound(settings.durations.minimum), save_bound(settings.durations.maximum)});
-    last_boundary_enabled.set(settings.use_boundaries ? 1 : 0);
-    last_boundary_weight.set(static_cast<int>(settings.boundary_weight * 10000.0 + 0.5));
-    return true;
+    auto* state = new DialogState(std::move(entries), settings, std::move(preview), std::move(on_accept));
+    const HWND window = CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_JOURNEY),
+        core_api::get_main_window(), dialog_proc, reinterpret_cast<LPARAM>(state));
+    if (!window) {
+        delete state;
+        throw std::runtime_error("Could not open the sonic journey dialog.");
+    }
+    if (state->error) {
+        auto error = state->error;
+        DestroyWindow(window);
+        std::rethrow_exception(error);
+    }
+    ShowWindow(window, SW_SHOW);
 }
 
 }

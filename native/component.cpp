@@ -2,6 +2,7 @@
 #include <foobar2000/SDK/advconfig_impl.h>
 #include <foobar2000/SDK/coreDarkMode.h>
 
+#include "dialog_style.h"
 #include "dj_stretch.h"
 #include "index_dialog.h"
 #include "journey_dialog.h"
@@ -148,31 +149,58 @@ void show_error(const char* message) {
     popup_message::g_show(message, "Foo Sonic MERT", popup_message::icon_error);
 }
 
+constexpr auto task_busy_message = "Another Foo Sonic MERT task is already running.";
+
+void activate_dialog_window(HWND window) {
+    if (!window) return;
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    else ShowWindow(window, SW_SHOW);
+    SetForegroundWindow(window);
+}
+
 search_filter_v2::ptr compile_similarity_filter(const char* query) {
     return search_filter_manager_v2::get()->create_ex(query, nullptr, search_filter_manager_v2::KFlagSuppressNotify);
 }
 
 struct SimilarityFilterDialog {
-    modal_dialog_scope modal;
     fb2k::CCoreDarkModeHooks theme;
     std::exception_ptr error;
+    HWND window = nullptr;
 };
 
+SimilarityFilterDialog* active_similarity_filter_dialog = nullptr;
+
 INT_PTR CALLBACK similarity_filter_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* state = reinterpret_cast<SimilarityFilterDialog*>(GetWindowLongPtrW(window, DWLP_USER));
     if (message == WM_INITDIALOG) {
-        auto* state = reinterpret_cast<SimilarityFilterDialog*>(lparam);
+        state = reinterpret_cast<SimilarityFilterDialog*>(lparam);
+        SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        state->window = window;
+        modeless_dialog_manager::g_add(window);
         try {
-            state->modal.initialize(window);
             state->theme.AddDialogWithControls(window);
+            sonic::apply_subtle_borders(window);
             uSetDlgItemText(window, IDC_SIMILARITY_QUERY, similarity_filter.get().c_str());
         } catch (...) {
             state->error = std::current_exception();
-            EndDialog(window, IDCANCEL);
         }
         return TRUE;
     }
+    if (message == WM_DESTROY) {
+        modeless_dialog_manager::g_remove(window);
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        if (state) {
+            SetWindowLongPtrW(window, DWLP_USER, 0);
+            if (active_similarity_filter_dialog == state) active_similarity_filter_dialog = nullptr;
+            delete state;
+        }
+        return FALSE;
+    }
+    if (!state) return FALSE;
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
-        EndDialog(window, IDCANCEL);
+        DestroyWindow(window);
         return TRUE;
     }
     if (message != WM_COMMAND || LOWORD(wparam) != IDOK) return FALSE;
@@ -185,7 +213,7 @@ INT_PTR CALLBACK similarity_filter_proc(HWND window, UINT message, WPARAM wparam
             : std::string(text.substr(start, text.find_last_not_of(" \t") - start + 1));
         if (!query.empty()) compile_similarity_filter(query.c_str());
         similarity_filter.set(query.c_str());
-        EndDialog(window, IDOK);
+        DestroyWindow(window);
     } catch (const std::exception& error) {
         const auto detail = pfc::stringcvt::string_wide_from_utf8(error.what());
         MessageBoxW(window, detail.get_ptr(), L"Invalid foobar2000 query", MB_OK | MB_ICONERROR);
@@ -195,12 +223,25 @@ INT_PTR CALLBACK similarity_filter_proc(HWND window, UINT message, WPARAM wparam
 }
 
 void edit_similarity_filter() {
-    if (!ModalDialogPrologue()) return;
-    SimilarityFilterDialog state;
-    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_SIMILARITY_FILTER),
-        core_api::get_main_window(), similarity_filter_proc, reinterpret_cast<LPARAM>(&state));
-    if (state.error) std::rethrow_exception(state.error);
-    if (result == -1) throw std::runtime_error("Could not open the similarity filter dialog.");
+    if (active_similarity_filter_dialog) {
+        activate_dialog_window(active_similarity_filter_dialog->window);
+        return;
+    }
+    auto* state = new SimilarityFilterDialog;
+    active_similarity_filter_dialog = state;
+    const HWND window = CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_SIMILARITY_FILTER),
+        core_api::get_main_window(), similarity_filter_proc, reinterpret_cast<LPARAM>(state));
+    if (!window) {
+        active_similarity_filter_dialog = nullptr;
+        delete state;
+        throw std::runtime_error("Could not open the similarity filter dialog.");
+    }
+    if (state->error) {
+        auto error = state->error;
+        DestroyWindow(window);
+        std::rethrow_exception(error);
+    }
+    ShowWindow(window, SW_SHOW);
 }
 
 struct SeedChoice {
@@ -210,10 +251,10 @@ struct SeedChoice {
 };
 
 struct SeedChoiceDialog {
-    modal_dialog_scope modal;
     fb2k::CCoreDarkModeHooks theme;
     std::vector<SeedChoice> seeds;
     sonic::SearchRanking ranking = sonic::SearchRanking::rocchio;
+    std::function<void(std::vector<SeedChoice>, sonic::SearchRanking)> accept;
     std::exception_ptr error;
 };
 
@@ -249,9 +290,10 @@ INT_PTR CALLBACK seed_choices_proc(HWND window, UINT message, WPARAM wparam, LPA
     if (message == WM_INITDIALOG) {
         state = reinterpret_cast<SeedChoiceDialog*>(lparam);
         SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        modeless_dialog_manager::g_add(window);
         try {
-            state->modal.initialize(window);
             state->theme.AddDialogWithControls(window);
+            sonic::apply_subtle_borders(window);
             for (const auto& seed : state->seeds) {
                 const auto text = seed_row_text(seed);
                 const auto wide = pfc::stringcvt::string_wide_from_utf8(text.c_str());
@@ -267,14 +309,24 @@ INT_PTR CALLBACK seed_choices_proc(HWND window, UINT message, WPARAM wparam, LPA
                     ? IDC_SEED_RANK_MULTI : IDC_SEED_RANK_ROCCHIO);
         } catch (...) {
             state->error = std::current_exception();
-            EndDialog(window, IDCANCEL);
         }
         return TRUE;
+    }
+    if (message == WM_DESTROY) {
+        modeless_dialog_manager::g_remove(window);
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        if (state) {
+            SetWindowLongPtrW(window, DWLP_USER, 0);
+            delete state;
+        }
+        return FALSE;
     }
     if (!state) return FALSE;
     try {
         if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
-            EndDialog(window, IDCANCEL);
+            DestroyWindow(window);
             return TRUE;
         }
         if (message == WM_COMMAND && LOWORD(wparam) == IDC_SEED_TOGGLE) {
@@ -296,33 +348,50 @@ INT_PTR CALLBACK seed_choices_proc(HWND window, UINT message, WPARAM wparam, LPA
                 SetFocus(GetDlgItem(window, IDC_SEED_TRACKS));
                 return TRUE;
             }
-            state->ranking = IsDlgButtonChecked(window, IDC_SEED_RANK_MULTI) == BST_CHECKED
+            const auto ranking = IsDlgButtonChecked(window, IDC_SEED_RANK_MULTI) == BST_CHECKED
                 ? sonic::SearchRanking::multi_seed
                 : sonic::SearchRanking::rocchio;
-            EndDialog(window, IDOK);
+            auto seeds = std::move(state->seeds);
+            auto accept = std::move(state->accept);
+            DestroyWindow(window);
+            if (accept) {
+                try {
+                    accept(std::move(seeds), ranking);
+                } catch (const std::exception& error) {
+                    show_error(error.what());
+                }
+            }
             return TRUE;
         }
+    } catch (const std::exception& error) {
+        show_error(error.what());
+        DestroyWindow(window);
+        return TRUE;
     } catch (...) {
-        state->error = std::current_exception();
-        EndDialog(window, IDCANCEL);
+        DestroyWindow(window);
         return TRUE;
     }
     return FALSE;
 }
 
-bool edit_seed_choices(std::vector<SeedChoice>& seeds, sonic::SearchRanking& ranking) {
-    if (!ModalDialogPrologue()) return false;
-    SeedChoiceDialog state;
-    state.seeds = std::move(seeds);
-    state.ranking = ranking;
-    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_SIMILARITY_SEEDS),
-        core_api::get_main_window(), seed_choices_proc, reinterpret_cast<LPARAM>(&state));
-    if (state.error) std::rethrow_exception(state.error);
-    if (result == -1) throw std::runtime_error("Could not open the seed selection dialog.");
-    if (result != IDOK) return false;
-    seeds = std::move(state.seeds);
-    ranking = state.ranking;
-    return true;
+void edit_seed_choices(std::vector<SeedChoice> seeds, sonic::SearchRanking ranking,
+                       std::function<void(std::vector<SeedChoice>, sonic::SearchRanking)> accept) {
+    auto* state = new SeedChoiceDialog;
+    state->seeds = std::move(seeds);
+    state->ranking = ranking;
+    state->accept = std::move(accept);
+    const HWND window = CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_SIMILARITY_SEEDS),
+        core_api::get_main_window(), seed_choices_proc, reinterpret_cast<LPARAM>(state));
+    if (!window) {
+        delete state;
+        throw std::runtime_error("Could not open the seed selection dialog.");
+    }
+    if (state->error) {
+        auto error = state->error;
+        DestroyWindow(window);
+        std::rethrow_exception(error);
+    }
+    ShowWindow(window, SW_SHOW);
 }
 
 struct TrackCountsDialog {
@@ -331,10 +400,12 @@ struct TrackCountsDialog {
     unsigned stretch = static_cast<unsigned>(dj_stretch_count.get());
     unsigned stretch_max = static_cast<unsigned>(dj_stretch_auto_max.get());
     bool stretch_auto = dj_stretch_auto.get();
-    modal_dialog_scope modal;
     fb2k::CCoreDarkModeHooks theme;
     std::exception_ptr error;
+    HWND window = nullptr;
 };
+
+TrackCountsDialog* active_track_counts_dialogs[2] = {};
 
 void fill_track_counts(HWND window, int control, unsigned first, unsigned last, unsigned current) {
     for (auto count = first; count <= last; ++count) {
@@ -353,12 +424,15 @@ void update_stretch_controls(HWND window) {
 }
 
 INT_PTR CALLBACK track_counts_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* state = reinterpret_cast<TrackCountsDialog*>(GetWindowLongPtrW(window, DWLP_USER));
     if (message == WM_INITDIALOG) {
-        auto* state = reinterpret_cast<TrackCountsDialog*>(lparam);
+        state = reinterpret_cast<TrackCountsDialog*>(lparam);
         SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        state->window = window;
+        modeless_dialog_manager::g_add(window);
         try {
-            state->modal.initialize(window);
             state->theme.AddDialogWithControls(window);
+            sonic::apply_subtle_borders(window);
             fill_track_counts(window, IDC_NEIGHBOR_COUNT, 1, sonic::max_neighbor_count, state->neighbors);
             if (state->include_stretch) {
                 fill_track_counts(window, IDC_STRETCH_COUNT, 0, sonic::max_intermediate_tracks, state->stretch);
@@ -368,12 +442,25 @@ INT_PTR CALLBACK track_counts_proc(HWND window, UINT message, WPARAM wparam, LPA
             }
         } catch (...) {
             state->error = std::current_exception();
-            EndDialog(window, IDCANCEL);
         }
         return TRUE;
     }
+    if (message == WM_DESTROY) {
+        modeless_dialog_manager::g_remove(window);
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        if (state) {
+            SetWindowLongPtrW(window, DWLP_USER, 0);
+            auto& active = active_track_counts_dialogs[state->include_stretch ? 1 : 0];
+            if (active == state) active = nullptr;
+            delete state;
+        }
+        return FALSE;
+    }
+    if (!state) return FALSE;
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
-        EndDialog(window, IDCANCEL);
+        DestroyWindow(window);
         return TRUE;
     }
     if (message != WM_COMMAND) return FALSE;
@@ -382,7 +469,6 @@ INT_PTR CALLBACK track_counts_proc(HWND window, UINT message, WPARAM wparam, LPA
         return TRUE;
     }
     if (LOWORD(wparam) != IDOK) return FALSE;
-    auto* state = reinterpret_cast<TrackCountsDialog*>(GetWindowLongPtrW(window, DWLP_USER));
     const auto neighbors = SendDlgItemMessageW(window, IDC_NEIGHBOR_COUNT, CB_GETCURSEL, 0, 0);
     const auto stretch = state->include_stretch
         ? SendDlgItemMessageW(window, IDC_STRETCH_COUNT, CB_GETCURSEL, 0, 0) : 0;
@@ -390,30 +476,42 @@ INT_PTR CALLBACK track_counts_proc(HWND window, UINT message, WPARAM wparam, LPA
         ? SendDlgItemMessageW(window, IDC_STRETCH_AUTO_MAX, CB_GETCURSEL, 0, 0) : 0;
     if (neighbors != CB_ERR && stretch != CB_ERR && stretch_max != CB_ERR) {
         state->neighbors = static_cast<unsigned>(neighbors) + 1;
-        state->stretch = static_cast<unsigned>(stretch);
-        state->stretch_max = static_cast<unsigned>(stretch_max);
-        state->stretch_auto = IsDlgButtonChecked(window, IDC_STRETCH_AUTO) == BST_CHECKED;
-        EndDialog(window, IDOK);
+        neighbor_count.set(state->neighbors);
+        if (state->include_stretch) {
+            state->stretch = static_cast<unsigned>(stretch);
+            state->stretch_max = static_cast<unsigned>(stretch_max);
+            state->stretch_auto = IsDlgButtonChecked(window, IDC_STRETCH_AUTO) == BST_CHECKED;
+            dj_stretch_count.set(state->stretch);
+            dj_stretch_auto_max.set(state->stretch_max);
+            dj_stretch_auto.set(state->stretch_auto);
+        }
+        DestroyWindow(window);
     }
     return TRUE;
 }
 
 void edit_track_counts(bool include_stretch = true) {
-    if (!ModalDialogPrologue()) return;
-    TrackCountsDialog state{include_stretch};
-    const auto dialog = include_stretch ? IDD_TRACK_COUNTS : IDD_NEIGHBOR_COUNT;
-    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(dialog),
-        core_api::get_main_window(), track_counts_proc, reinterpret_cast<LPARAM>(&state));
-    if (state.error) std::rethrow_exception(state.error);
-    if (result == -1) throw std::runtime_error("Could not open the track counts dialog.");
-    if (result == IDOK) {
-        neighbor_count.set(state.neighbors);
-        if (include_stretch) {
-            dj_stretch_count.set(state.stretch);
-            dj_stretch_auto_max.set(state.stretch_max);
-            dj_stretch_auto.set(state.stretch_auto);
-        }
+    auto& active = active_track_counts_dialogs[include_stretch ? 1 : 0];
+    if (active) {
+        activate_dialog_window(active->window);
+        return;
     }
+    auto* state = new TrackCountsDialog{include_stretch};
+    active = state;
+    const auto dialog = include_stretch ? IDD_TRACK_COUNTS : IDD_NEIGHBOR_COUNT;
+    const HWND window = CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(dialog),
+        core_api::get_main_window(), track_counts_proc, reinterpret_cast<LPARAM>(state));
+    if (!window) {
+        active = nullptr;
+        delete state;
+        throw std::runtime_error("Could not open the track counts dialog.");
+    }
+    if (state->error) {
+        auto error = state->error;
+        DestroyWindow(window);
+        std::rethrow_exception(error);
+    }
+    ShowWindow(window, SW_SHOW);
 }
 
 constexpr std::array neighbor_presets{5u, 10u, 20u, 30u, 50u, 100u};
@@ -770,9 +868,22 @@ public:
             titleformat_compiler::get()->compile_safe(title, "[%artist% - ]%title%");
             const bool is_journey = index == journey;
             const bool is_discovery = index == discovery;
+            const bool is_rocchio = index == rocchio;
+            const auto launch = [is_journey, is_discovery, is_rocchio](
+                sonic::SearchRequest request, std::string name, std::vector<sonic::JourneyStop> stops,
+                sonic::JourneyOptions settings, pfc::string8 query) {
+                if (task_active) {
+                    show_error(task_busy_message);
+                    return;
+                }
+                auto callback = fb2k::service_new<PlaylistSearch>(
+                    std::move(request), std::move(name), std::move(stops), std::move(settings), false, query.c_str());
+                const auto task_title = is_journey ? "Foo Sonic MERT - Creating a sonic journey"
+                    : is_rocchio ? "Foo Sonic MERT - Finding tracks like and unlike the selection"
+                    : is_discovery ? "Foo Sonic MERT - Discovering similar tracks" : "Foo Sonic MERT - Finding similar tracks";
+                start_task(callback, is_journey ? threaded_process::flag_show_progress : 0, task_title);
+            };
             sonic::SearchRequest request;
-            std::string name;
-            std::vector<sonic::JourneyStop> stops;
             sonic::JourneyOptions settings;
             auto config = configuration();
             request.root = std::move(config.root);
@@ -787,10 +898,16 @@ public:
                     entries.push_back({{std::move(path)}, std::move(display)});
                 }
                 entries.back().stop.tracks_after = 0;
-                metadb_handle_list preview;
-                if (!sonic::edit_journey(entries, settings, preview,
-                    [&](HWND dialog, const sonic::JourneyOptions& options, metadb_handle_list& result) {
+                sonic::edit_journey(std::move(entries), settings,
+                    [request](HWND dialog, const std::vector<sonic::JourneyEntry>& entries,
+                              const sonic::JourneyOptions& options, metadb_handle_list& result) {
                         try {
+                            if (task_active) {
+                                const auto message = pfc::stringcvt::string_wide_from_utf8(task_busy_message);
+                                MessageBoxW(dialog, message.get_ptr(), L"Foo Sonic MERT", MB_OK | MB_ICONINFORMATION);
+                                return false;
+                            }
+                            const pfc::vartoggle_t<bool> active(task_active, true);
                             auto callback = fb2k::service_new<PlaylistSearch>(
                                 request, "Preparing the journey", journey_stops(entries), options, true);
                             if (!threaded_process::g_run_modal(callback,
@@ -804,70 +921,84 @@ public:
                             MessageBoxW(dialog, message.get_ptr(), L"Foo Sonic MERT", MB_OK | MB_ICONERROR);
                             return false;
                         }
-                    }) || task_active) return;
-                name = entries.front().title + " → " + entries.back().title;
-                if (preview.get_count() != 0) {
-                    for (const auto& track : preview) {
-                        pfc::string8 native;
-                        std::error_code error;
-                        if (!filesystem::g_get_native_path(track->get_path(), native) ||
-                            !sonic::is_local_audio_file(sonic::utf8_path(native.c_str()), error)) {
-                            throw std::runtime_error(std::string("Could not access a track from the preview:\n") +
-                                track->get_path() + "\nPreview the journey again.");
+                    },
+                    [request, launch](std::vector<sonic::JourneyEntry> entries,
+                                      const sonic::JourneyOptions& options, metadb_handle_list preview) {
+                        try {
+                            const auto name = entries.front().title + " → " + entries.back().title;
+                            if (preview.get_count() != 0) {
+                                if (task_active) {
+                                    show_error(task_busy_message);
+                                    return;
+                                }
+                                for (const auto& track : preview) {
+                                    pfc::string8 native;
+                                    std::error_code error;
+                                    if (!filesystem::g_get_native_path(track->get_path(), native) ||
+                                        !sonic::is_local_audio_file(sonic::utf8_path(native.c_str()), error)) {
+                                        throw std::runtime_error(
+                                            std::string("Could not access a track from the preview:\n") +
+                                            track->get_path() + "\nPreview the journey again.");
+                                    }
+                                }
+                                create_result_playlist(name, preview);
+                                return;
+                            }
+                            launch(request, name, journey_stops(entries), options, pfc::string8());
+                        } catch (const std::exception& error) {
+                            show_error(error.what());
                         }
-                    }
-                    create_result_playlist(name, preview);
-                    return;
-                }
-                stops = journey_stops(entries);
-            } else {
-                const bool is_rocchio = index == rocchio;
-                request.discovery = is_discovery;
-                request.limit = static_cast<unsigned>(neighbor_count.get());
-                if (is_rocchio) {
-                    std::vector<SeedChoice> seeds;
-                    seeds.reserve(tracks.get_count());
-                    for (t_size i = 0; i < tracks.get_count(); ++i) {
-                        auto [path, label] = selected_track(tracks[i], title);
-                        seeds.push_back({std::move(path), std::move(label), true});
-                    }
-                    sonic::SearchRanking ranking = sonic::SearchRanking::rocchio;
-                    if (!edit_seed_choices(seeds, ranking)) return;
-                    request.ranking = ranking;
-                    unsigned liked = 0, disliked = 0;
-                    for (auto& seed : seeds) {
-                        if (seed.like) {
-                            request.seeds.push_back(std::move(seed.path));
-                            ++liked;
-                        } else {
-                            request.dislikes.push_back(std::move(seed.path));
-                            ++disliked;
-                        }
-                    }
-                    name = "Selection (" + std::to_string(liked) + (liked == 1 ? " like, " : " likes, ") +
-                        std::to_string(disliked) + (disliked == 1 ? " dislike)" : " dislikes)");
-                } else {
-                    std::string display;
-                    for (t_size i = 0; i < tracks.get_count(); ++i) {
-                        auto [path, label] = selected_track(tracks[i], title);
-                        if (i == 0) display = std::move(label);
-                        request.seeds.push_back(std::move(path));
-                    }
-                    if (tracks.get_count() == 1) {
-                        name = is_discovery ? "Discovery - " + display : std::move(display);
-                    } else {
-                        const auto prefix = is_discovery ? "Discovery - Selection (" : "Selection (";
-                        name = prefix + std::to_string(tracks.get_count()) + " tracks)";
-                    }
-                }
+                    });
+                return;
             }
-            const auto query = is_journey ? pfc::string8() : similarity_filter.get();
-            auto callback = fb2k::service_new<PlaylistSearch>(
-                std::move(request), std::move(name), std::move(stops), settings, false, query.c_str());
-            const auto task_title = is_journey ? "Foo Sonic MERT - Creating a sonic journey"
-                : index == rocchio ? "Foo Sonic MERT - Finding tracks like and unlike the selection"
-                : is_discovery ? "Foo Sonic MERT - Discovering similar tracks" : "Foo Sonic MERT - Finding similar tracks";
-            start_task(callback, is_journey ? threaded_process::flag_show_progress : 0, task_title);
+            request.discovery = is_discovery;
+            request.limit = static_cast<unsigned>(neighbor_count.get());
+            if (is_rocchio) {
+                std::vector<SeedChoice> seeds;
+                seeds.reserve(tracks.get_count());
+                for (t_size i = 0; i < tracks.get_count(); ++i) {
+                    auto [path, label] = selected_track(tracks[i], title);
+                    seeds.push_back({std::move(path), std::move(label), true});
+                }
+                edit_seed_choices(std::move(seeds), sonic::SearchRanking::rocchio,
+                    [request, settings, launch](std::vector<SeedChoice> seeds, sonic::SearchRanking ranking) {
+                        try {
+                            auto search_request = request;
+                            search_request.ranking = ranking;
+                            unsigned liked = 0, disliked = 0;
+                            for (auto& seed : seeds) {
+                                if (seed.like) {
+                                    search_request.seeds.push_back(std::move(seed.path));
+                                    ++liked;
+                                } else {
+                                    search_request.dislikes.push_back(std::move(seed.path));
+                                    ++disliked;
+                                }
+                            }
+                            const auto name = "Selection (" + std::to_string(liked) +
+                                (liked == 1 ? " like, " : " likes, ") + std::to_string(disliked) +
+                                (disliked == 1 ? " dislike)" : " dislikes)");
+                            launch(std::move(search_request), name, {}, settings, similarity_filter.get());
+                        } catch (const std::exception& error) {
+                            show_error(error.what());
+                        }
+                    });
+                return;
+            }
+            std::string name;
+            std::string display;
+            for (t_size i = 0; i < tracks.get_count(); ++i) {
+                auto [path, label] = selected_track(tracks[i], title);
+                if (i == 0) display = std::move(label);
+                request.seeds.push_back(std::move(path));
+            }
+            if (tracks.get_count() == 1) {
+                name = is_discovery ? "Discovery - " + display : std::move(display);
+            } else {
+                const auto prefix = is_discovery ? "Discovery - Selection (" : "Selection (";
+                name = prefix + std::to_string(tracks.get_count()) + " tracks)";
+            }
+            launch(std::move(request), std::move(name), {}, settings, similarity_filter.get());
         } catch (const std::exception& error) {
             show_error(error.what());
         }
@@ -1168,7 +1299,8 @@ void open_index_status(const Configuration& config) {
     constexpr auto flags = threaded_process::flag_show_abort | threaded_process::flag_show_progress |
         threaded_process::flag_show_item;
     sonic::show_index_status(config.index,
-        [&](HWND window, bool create_playlist) -> std::optional<sonic::IndexStatus> {
+        [config](HWND window, bool create_playlist) -> std::optional<sonic::IndexStatus> {
+            const pfc::vartoggle_t<bool> active(task_active, true);
             auto callback = fb2k::service_new<IndexMaintenance>(config, create_playlist ?
                 IndexOperation::unindexed : IndexOperation::status);
             const auto title = create_playlist ? "Foo Sonic MERT - Finding unindexed tracks" : "Foo Sonic MERT - Reading index status";
@@ -1181,14 +1313,16 @@ void open_index_status(const Configuration& config) {
             }
             return report;
         },
-        [&](HWND window) -> std::optional<sonic::RetrySummary> {
+        [config](HWND window) -> std::optional<sonic::RetrySummary> {
+            const pfc::vartoggle_t<bool> active(task_active, true);
             auto callback = fb2k::service_new<IndexMaintenance>(config, IndexOperation::retry);
             if (!threaded_process::g_run_modal(callback, flags, window, "Foo Sonic MERT - Retrying failed files")) {
                 return std::nullopt;
             }
             return callback->summary();
         },
-        [&](HWND window) -> std::optional<sonic::BackfillSummary> {
+        [config](HWND window) -> std::optional<sonic::BackfillSummary> {
+            const pfc::vartoggle_t<bool> active(task_active, true);
             auto callback = fb2k::service_new<IndexMaintenance>(config, IndexOperation::backfill);
             if (!threaded_process::g_run_modal(callback, flags, window,
                     "Foo Sonic MERT - Backfilling journey boundaries")) {
@@ -1196,9 +1330,11 @@ void open_index_status(const Configuration& config) {
             }
             return callback->take_backfill();
         },
-        [&](HWND window) {
+        [config](HWND window) -> std::optional<std::wstring> {
+            const pfc::vartoggle_t<bool> active(task_active, true);
             return clean_up_index(config, window);
-        });
+        },
+        [] { return task_active; });
 }
 
 class IndexCommand : public mainmenu_commands {
@@ -1223,7 +1359,6 @@ public:
         if (task_active) return;
         try {
             if (index == 1) {
-                const pfc::vartoggle_t<bool> active(task_active, true);
                 open_index_status(configuration());
                 return;
             }
@@ -1312,22 +1447,24 @@ public:
 mainmenu_commands_factory_t<IndexDeviceCommand> index_device_command;
 
 struct StretchPlaylistDialog {
-    const char* source_name;
+    std::string source_name;
     unsigned tracks_per_transition = static_cast<unsigned>(dj_stretch_count.get());
     bool random = false;
-    modal_dialog_scope modal;
+    std::function<void(bool, unsigned)> accept;
     fb2k::CCoreDarkModeHooks theme;
     std::exception_ptr error;
 };
 
 INT_PTR CALLBACK stretch_playlist_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* state = reinterpret_cast<StretchPlaylistDialog*>(GetWindowLongPtrW(window, DWLP_USER));
     if (message == WM_INITDIALOG) {
-        auto* state = reinterpret_cast<StretchPlaylistDialog*>(lparam);
+        state = reinterpret_cast<StretchPlaylistDialog*>(lparam);
         SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        modeless_dialog_manager::g_add(window);
         try {
-            state->modal.initialize(window);
             state->theme.AddDialogWithControls(window);
-            uSetDlgItemText(window, IDC_STRETCH_PLAYLIST_SOURCE, state->source_name);
+            sonic::apply_subtle_borders(window);
+            uSetDlgItemText(window, IDC_STRETCH_PLAYLIST_SOURCE, state->source_name.c_str());
             for (const auto label : {L"Normal (playlist order)", L"Random"}) {
                 if (SendDlgItemMessageW(window, IDC_STRETCH_PLAYLIST_ORDER, CB_ADDSTRING, 0,
                                         reinterpret_cast<LPARAM>(label)) < 0) {
@@ -1339,12 +1476,23 @@ INT_PTR CALLBACK stretch_playlist_proc(HWND window, UINT message, WPARAM wparam,
                               state->tracks_per_transition);
         } catch (...) {
             state->error = std::current_exception();
-            EndDialog(window, IDCANCEL);
         }
         return TRUE;
     }
+    if (message == WM_DESTROY) {
+        modeless_dialog_manager::g_remove(window);
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        if (state) {
+            SetWindowLongPtrW(window, DWLP_USER, 0);
+            delete state;
+        }
+        return FALSE;
+    }
+    if (!state) return FALSE;
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
-        EndDialog(window, IDCANCEL);
+        DestroyWindow(window);
         return TRUE;
     }
     if (message != WM_COMMAND || LOWORD(wparam) != IDOK) return FALSE;
@@ -1352,16 +1500,23 @@ INT_PTR CALLBACK stretch_playlist_proc(HWND window, UINT message, WPARAM wparam,
     const auto order = SendDlgItemMessageW(window, IDC_STRETCH_PLAYLIST_ORDER, CB_GETCURSEL, 0, 0);
     const auto count = SendDlgItemMessageW(window, IDC_STRETCH_PLAYLIST_COUNT, CB_GETCURSEL, 0, 0);
     if (order != CB_ERR && count != CB_ERR) {
-        auto* state = reinterpret_cast<StretchPlaylistDialog*>(GetWindowLongPtrW(window, DWLP_USER));
-        state->random = order == 1;
-        state->tracks_per_transition = static_cast<unsigned>(count);
-        EndDialog(window, IDOK);
+        const bool random = order == 1;
+        const auto tracks_per_transition = static_cast<unsigned>(count);
+        auto accept = std::move(state->accept);
+        DestroyWindow(window);
+        if (accept) {
+            try {
+                accept(random, tracks_per_transition);
+            } catch (const std::exception& error) {
+                show_error(error.what());
+            }
+        }
     }
     return TRUE;
 }
 
 void create_stretch_playlist() {
-    if (task_active || !ModalDialogPrologue()) return;
+    if (task_active) return;
     const auto manager = playlist_manager::get();
     const auto source = manager->get_active_playlist();
     if (source >= manager->get_playlist_count() || manager->playlist_get_item_count(source) < 2) {
@@ -1371,48 +1526,67 @@ void create_stretch_playlist() {
     manager->playlist_get_name(source, source_name);
     metadb_handle_list tracks;
     manager->playlist_get_all_items(source, tracks);
+    const std::string playlist_name(source_name.c_str());
 
-    StretchPlaylistDialog state{source_name.c_str()};
-    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_STRETCH_PLAYLIST),
-        core_api::get_main_window(), stretch_playlist_proc, reinterpret_cast<LPARAM>(&state));
-    if (state.error) std::rethrow_exception(state.error);
-    if (result == -1) throw std::runtime_error("Could not open the DJ Stretch playlist dialog.");
-    if (result != IDOK || task_active) return;
+    auto* state = new StretchPlaylistDialog;
+    state->source_name = playlist_name;
+    state->accept = [tracks = std::move(tracks), playlist_name](bool random, unsigned tracks_per_transition) {
+        try {
+            if (task_active) {
+                show_error(task_busy_message);
+                return;
+            }
+            std::vector<t_size> order(tracks.get_count());
+            std::iota(order.begin(), order.end(), t_size{0});
+            if (random) {
+                std::mt19937 generator(std::random_device{}());
+                std::shuffle(order.begin(), order.end(), generator);
+            }
+            const auto name = std::string("DJ Stretch - ") + playlist_name;
+            if (tracks_per_transition == 0) {
+                metadb_handle_list ordered;
+                for (const auto index : order) ordered.add_item(tracks[index]);
+                create_result_playlist(name, ordered);
+                return;
+            }
 
-    std::vector<t_size> order(tracks.get_count());
-    std::iota(order.begin(), order.end(), t_size{0});
-    if (state.random) {
-        std::mt19937 generator(std::random_device{}());
-        std::shuffle(order.begin(), order.end(), generator);
-    }
-    const auto name = std::string("DJ Stretch - ") + source_name.c_str();
-    if (state.tracks_per_transition == 0) {
-        metadb_handle_list ordered;
-        for (const auto index : order) ordered.add_item(tracks[index]);
-        create_result_playlist(name, ordered);
-        return;
-    }
-
-    std::vector<sonic::JourneyStop> stops;
-    stops.reserve(order.size());
-    pfc::string8 path;
-    for (const auto index : order) {
-        const auto& track = tracks[index];
-        if (track->get_subsong_index() != 0 || !filesystem::g_get_native_path(track->get_path(), path)) {
-            throw std::runtime_error("Track " + std::to_string(index + 1) +
-                                     " in the source playlist is not a supported local audio file.");
+            std::vector<sonic::JourneyStop> stops;
+            stops.reserve(order.size());
+            pfc::string8 path;
+            for (const auto index : order) {
+                const auto& track = tracks[index];
+                if (track->get_subsong_index() != 0 || !filesystem::g_get_native_path(track->get_path(), path)) {
+                    throw std::runtime_error("Track " + std::to_string(index + 1) +
+                                             " in the source playlist is not a supported local audio file.");
+                }
+                stops.push_back({sonic::utf8_path(path.c_str()), tracks_per_transition});
+            }
+            stops.back().tracks_after = 0;
+            auto config = configuration();
+            sonic::SearchRequest request{std::move(config.root), std::move(config.index)};
+            request.device = configured_device();
+            sonic::JourneyOptions settings;
+            settings.allow_repeated_stops = true;
+            settings.device = request.device;
+            auto callback = fb2k::service_new<PlaylistSearch>(std::move(request), name, std::move(stops), settings);
+            start_task(callback, threaded_process::flag_show_progress,
+                       "Foo Sonic MERT - Creating a DJ Stretch playlist");
+        } catch (const std::exception& error) {
+            show_error(error.what());
         }
-        stops.push_back({sonic::utf8_path(path.c_str()), state.tracks_per_transition});
+    };
+    const HWND window = CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_STRETCH_PLAYLIST),
+        core_api::get_main_window(), stretch_playlist_proc, reinterpret_cast<LPARAM>(state));
+    if (!window) {
+        delete state;
+        throw std::runtime_error("Could not open the DJ Stretch playlist dialog.");
     }
-    stops.back().tracks_after = 0;
-    auto config = configuration();
-    sonic::SearchRequest request{std::move(config.root), std::move(config.index)};
-    request.device = configured_device();
-    sonic::JourneyOptions settings;
-    settings.allow_repeated_stops = true;
-    settings.device = request.device;
-    auto callback = fb2k::service_new<PlaylistSearch>(std::move(request), name, std::move(stops), settings);
-    start_task(callback, threaded_process::flag_show_progress, "Foo Sonic MERT - Creating a DJ Stretch playlist");
+    if (state->error) {
+        auto error = state->error;
+        DestroyWindow(window);
+        std::rethrow_exception(error);
+    }
+    ShowWindow(window, SW_SHOW);
 }
 
 class StretchCommand : public mainmenu_commands {

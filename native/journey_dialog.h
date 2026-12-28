@@ -9,9 +9,10 @@ struct JourneyEntry {
     std::string title;
 };
 
-using PreviewJourney = std::function<bool(HWND, const JourneyOptions&, metadb_handle_list&)>;
+using PreviewJourney = std::function<bool(HWND, const std::vector<JourneyEntry>&, const JourneyOptions&, metadb_handle_list&)>;
+using JourneyAccepted = std::function<void(std::vector<JourneyEntry>, const JourneyOptions&, metadb_handle_list)>;
 
-bool edit_journey(std::vector<JourneyEntry>& entries, JourneyOptions& settings,
-                  metadb_handle_list& preview_tracks, const PreviewJourney& preview);
+void edit_journey(std::vector<JourneyEntry> entries, JourneyOptions settings,
+                  PreviewJourney preview, JourneyAccepted on_accept);
 
 }

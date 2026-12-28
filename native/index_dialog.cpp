@@ -1,6 +1,7 @@
 #include <foobar2000/SDK/foobar2000.h>
 #include <foobar2000/SDK/coreDarkMode.h>
 
+#include "dialog_style.h"
 #include "index_dialog.h"
 #include "resource.h"
 
@@ -14,17 +15,27 @@ namespace {
 constexpr UINT load_status_message = WM_APP + 1;
 
 struct DialogState {
-    const std::filesystem::path& database;
-    const LoadIndexStatus& load;
-    const RetryIndex& retry;
-    const BackfillIndex& backfill;
-    const CleanIndex& cleanup;
+    std::filesystem::path database;
+    LoadIndexStatus load;
+    RetryIndex retry;
+    BackfillIndex backfill;
+    CleanIndex cleanup;
+    IsIndexBusy busy_check;
     fb2k::CCoreDarkModeHooks theme;
-    modal_dialog_scope modal;
     std::optional<IndexStatus> status;
     std::exception_ptr error;
     bool busy = false;
+    HWND window = nullptr;
 };
+
+DialogState* active_index_dialog = nullptr;
+
+void activate_window(HWND window) {
+    if (!window) return;
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    else ShowWindow(window, SW_SHOW);
+    SetForegroundWindow(window);
+}
 
 void show_error(HWND window, const char* message) {
     const auto text = pfc::stringcvt::string_wide_from_utf8(message);
@@ -176,28 +187,45 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     if (message == WM_INITDIALOG) {
         state = reinterpret_cast<DialogState*>(lparam);
         SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        state->window = window;
+        modeless_dialog_manager::g_add(window);
         try {
-            state->modal.initialize(window);
             state->theme.AddDialogWithControls(window);
+            apply_subtle_borders(window);
             SetDlgItemTextW(window, IDC_INDEX_PATH, state->database.c_str());
             SendDlgItemMessageW(window, IDC_INDEX_PATH, EM_SETSEL, 0, 0);
             set_busy(window, *state, false);
             PostMessageW(window, load_status_message, 0, 0);
         } catch (...) {
             state->error = std::current_exception();
-            EndDialog(window, IDCANCEL);
         }
         return TRUE;
+    }
+    if (message == WM_DESTROY) {
+        modeless_dialog_manager::g_remove(window);
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        if (state) {
+            SetWindowLongPtrW(window, DWLP_USER, 0);
+            if (active_index_dialog == state) active_index_dialog = nullptr;
+            delete state;
+        }
+        return FALSE;
     }
     if (!state) return FALSE;
     const auto command = LOWORD(wparam);
     if (message == WM_CLOSE || (message == WM_COMMAND && command == IDCANCEL)) {
-        if (!state->busy) EndDialog(window, IDCANCEL);
+        if (!state->busy) DestroyWindow(window);
         return TRUE;
     }
     if (state->busy) return FALSE;
     if (message == WM_COMMAND && command == IDC_INDEX_ERRORS && HIWORD(wparam) == LBN_SELCHANGE) {
         show_selected_error(window, *state);
+        return TRUE;
+    }
+    if (state->busy_check && state->busy_check()) {
+        show_error(window, "Another Foo Sonic MERT task is already running.");
         return TRUE;
     }
     const bool refresh = message == load_status_message || (message == WM_COMMAND && command == IDC_INDEX_REFRESH);
@@ -221,15 +249,32 @@ INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 }
 
 void show_index_status(const std::filesystem::path& database, const LoadIndexStatus& load, const RetryIndex& retry,
-                       const BackfillIndex& backfill, const CleanIndex& cleanup) {
-    if (!ModalDialogPrologue()) return;
-    DialogState state{database, load, retry, backfill, cleanup};
-    const auto result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_INDEX_STATUS),
-        core_api::get_main_window(), dialog_proc, reinterpret_cast<LPARAM>(&state));
-    if (state.error) std::rethrow_exception(state.error);
-    if (result == -1) {
+                       const BackfillIndex& backfill, const CleanIndex& cleanup, const IsIndexBusy& busy) {
+    if (active_index_dialog) {
+        activate_window(active_index_dialog->window);
+        return;
+    }
+    auto* state = new DialogState;
+    state->database = database;
+    state->load = load;
+    state->retry = retry;
+    state->backfill = backfill;
+    state->cleanup = cleanup;
+    state->busy_check = busy;
+    active_index_dialog = state;
+    const HWND window = CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_INDEX_STATUS),
+        core_api::get_main_window(), dialog_proc, reinterpret_cast<LPARAM>(state));
+    if (!window) {
+        active_index_dialog = nullptr;
+        delete state;
         throw std::runtime_error("Could not open the index status dialog.");
     }
+    if (state->error) {
+        auto error = state->error;
+        DestroyWindow(window);
+        std::rethrow_exception(error);
+    }
+    ShowWindow(window, SW_SHOW);
 }
 
 }
