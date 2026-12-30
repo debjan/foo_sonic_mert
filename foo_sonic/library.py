@@ -30,7 +30,8 @@ DEFAULT_STRANGE_TRACKS = 20
 DEFAULT_CLUSTER_SAMPLES = 20_000
 DEFAULT_STRANGE_REFERENCE = 2_048
 DEFAULT_STRANGE_NEIGHBORS = 5
-TAG_PROBE_WORKERS = 4
+TAG_PROBE_WORKERS = 16
+TAG_PROBE_BATCH = 64
 
 
 @dataclass(frozen=True)
@@ -341,18 +342,24 @@ def _probe_missing_tags(database: Path, *, probe: bool, report=None) -> None:
     reader = RecordingReader(lambda path, probe_duration=False: _read_recording_tags(path, ffprobe),
                              database, pending)
     total = len(missing)
+    processed = 0
     try:
         with ThreadPoolExecutor(max_workers=TAG_PROBE_WORKERS) as workers:
-            processed = 0
-            for offset in range(0, total, 256):
-                batch = [Path(row[0]) for row in missing[offset:offset + 256]]
+            if report is not None:
+                report(f"Reading library tags: 0/{total} tracks checked.")
+            for offset in range(0, total, TAG_PROBE_BATCH):
+                batch = [Path(row[0]) for row in missing[offset:offset + TAG_PROBE_BATCH]]
                 list(workers.map(reader, batch))
                 processed += len(batch)
+                if pending:
+                    save_recordings(database, pending)
+                    pending.clear()
                 if report is not None:
                     report(f"Reading library tags: {processed}/{total} tracks checked.")
     finally:
         reader.close()
-    save_recordings(database, pending)
+        if pending:
+            save_recordings(database, pending)
 
 
 def _read_recording_tags(path: Path, ffprobe):

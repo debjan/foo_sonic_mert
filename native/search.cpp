@@ -56,6 +56,7 @@ public:
         manifest = directory / L"library.txt";
         seeds = directory / L"seeds.txt";
         durations = directory / L"durations.txt";
+        tags = directory / L"tags.txt";
         decode = directory / L"native-decode";
         output = directory / output_name;
         log = directory / L"backend.log";
@@ -69,6 +70,7 @@ public:
         fs::remove(manifest, ignored);
         fs::remove(seeds, ignored);
         fs::remove(durations, ignored);
+        fs::remove(tags, ignored);
         fs::remove_all(decode, ignored);
         fs::remove(output, ignored);
         fs::remove(log, ignored);
@@ -78,6 +80,7 @@ public:
     fs::path manifest;
     fs::path seeds;
     fs::path durations;
+    fs::path tags;
     fs::path decode;
     fs::path output;
     fs::path log;
@@ -541,7 +544,8 @@ std::vector<std::string> find_library_tracks(const SearchRequest& request,
                                              const fs::path& source,
                                              unsigned limit,
                                              const std::function<void()>& guard,
-                                             const SearchProgress& report) {
+                                             const SearchProgress& report,
+                                             const WriteLibraryTags& write_tags) {
     if (limit < 1 || limit > max_neighbor_count) {
         throw std::runtime_error("The number of library discovery results must be between 1 and 100.");
     }
@@ -558,6 +562,15 @@ std::vector<std::string> find_library_tracks(const SearchRequest& request,
     if (mode == LibraryDiscoveryMode::clusters) options.emplace_back(L"--library-clusters");
     else if (mode == LibraryDiscoveryMode::strange) options.emplace_back(L"--library-strange");
     else options.emplace_back(L"--library-albums");
+    if (mode == LibraryDiscoveryMode::albums && write_tags) {
+        std::ofstream manifest(files.tags, std::ios::binary);
+        if (!manifest) throw std::runtime_error("Could not write the list of library tags.");
+        write_tags(manifest);
+        manifest.close();
+        if (!manifest) throw std::runtime_error("Could not save the list of library tags.");
+        options.emplace_back(L"--tags-manifest");
+        options.push_back(files.tags.native());
+    }
     append_device_option(options, request.device);
     if (report) options.emplace_back(L"--report-search");
     if (limit != default_neighbor_count) {

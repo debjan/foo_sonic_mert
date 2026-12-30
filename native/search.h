@@ -120,6 +120,7 @@ struct CleanupResult {
 };
 
 using WriteLibraryPaths = std::function<std::size_t(std::ostream&)>;
+using WriteLibraryTags = std::function<void(std::ostream&)>;
 using IndexProgress = std::function<void(std::size_t, std::size_t, std::size_t)>;
 using NativeDecode = std::function<void(const std::filesystem::path&)>;
 using SearchProgress = std::function<void(const std::string&)>;
@@ -150,7 +151,8 @@ std::vector<std::string> find_library_tracks(const SearchRequest& request,
                                              const std::filesystem::path& source,
                                              unsigned limit,
                                              const std::function<void()>& guard,
-                                             const SearchProgress& report = {});
+                                             const SearchProgress& report = {},
+                                             const WriteLibraryTags& write_tags = {});
 IndexSummary index_library(const std::filesystem::path& root, const std::filesystem::path& database, unsigned workers,
                            const WriteLibraryPaths& write_paths, const IndexProgress& progress,
                            const std::function<void()>& guard, bool create_index = false,

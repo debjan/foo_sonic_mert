@@ -288,6 +288,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--report-search", action="store_true")
     parser.add_argument("--candidate-paths", type=Path)
+    parser.add_argument("--tags-manifest", type=Path)
     parser.add_argument("--min-duration", type=int)
     parser.add_argument("--max-duration", type=int)
     parser.add_argument("--duration-metadata", type=Path)
@@ -387,6 +388,10 @@ def main() -> None:
                             tracks = [match.path for match in strange_tracks(
                                 args.database, limit, report=report)]
                         else:
+                            if args.tags_manifest is not None:
+                                from .discovery import save_tag_manifest
+
+                                save_tag_manifest(args.database, args.tags_manifest)
                             _, matches = group_discovery(
                                 args.database, args.input, limit, group_by="album", report=report)
                             tracks = [match.path for match in matches]

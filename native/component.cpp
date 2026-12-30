@@ -805,17 +805,58 @@ public:
     LibraryDiscoverySearch(sonic::SearchRequest request, sonic::LibraryDiscoveryMode mode,
                            std::filesystem::path source, unsigned limit, std::string display_name)
         : request_(std::move(request)), mode_(mode), source_(std::move(source)), limit_(limit),
-          display_name_(std::move(display_name)) {}
+          display_name_(std::move(display_name)) {
+        if (mode_ == sonic::LibraryDiscoveryMode::albums) {
+            library_manager::get()->get_all_items(library_items_);
+        }
+    }
 
     void run(threaded_process_status& status, abort_callback& abort) override {
         status.set_item(display_name_.c_str());
         try {
             const auto check_abort = [&] { abort.check(); };
+            sonic::WriteLibraryTags write_tags;
+            if (mode_ == sonic::LibraryDiscoveryMode::albums) {
+                write_tags = [&](std::ostream& output) {
+                    status.set_item("Reading tags from the media library");
+                    const auto total = library_items_.get_count();
+                    pfc::string8 native;
+                    const auto field = [](const file_info& info, const char* name) {
+                        const char* value = info.meta_get(name, 0);
+                        std::string text = value ? value : "";
+                        std::replace_if(text.begin(), text.end(), [](char c) {
+                            return c == '\t' || c == '\r' || c == '\n';
+                        }, ' ');
+                        return text;
+                    };
+                    for (t_size index = 0; index < total; ++index) {
+                        abort.check();
+                        if (index % 2048 == 0 && total) status.set_progress(index, total);
+                        const auto& track = library_items_[index];
+                        if (track->get_subsong_index() != 0) continue;
+                        metadb_info_container::ptr container;
+                        if (!track->get_info_ref(container)) continue;
+                        if (!filesystem::g_get_native_path(track->get_path(), native, abort)) continue;
+                        const std::string_view path(native.c_str());
+                        if (path.empty() || path.find_first_of("\t\r\n") != std::string_view::npos) continue;
+                        const auto& info = container->info();
+                        auto recording_id = field(info, "MUSICBRAINZ_TRACKID");
+                        if (recording_id.empty()) recording_id = field(info, "MUSICBRAINZ_RECORDINGID");
+                        const double seconds = info.get_length();
+                        output << field(info, "ARTIST") << '\t' << field(info, "TITLE") << '\t'
+                               << field(info, "ALBUM") << '\t' << field(info, "ALBUM ARTIST") << '\t'
+                               << recording_id << '\t';
+                        if (seconds > 0 && std::isfinite(seconds)) output << seconds;
+                        output << '\t' << path << '\n';
+                    }
+                    status.set_progress(1, 1);
+                };
+            }
             const auto results = sonic::find_library_tracks(request_, mode_, source_, limit_, check_abort,
                 [&](const std::string& message) {
                     console::print("Foo Sonic MERT Discovery: ", message.c_str());
                     status.set_item(message.c_str());
-                });
+                }, write_tags);
             for (const auto& filename : results) {
                 abort.check();
                 std::error_code error;
@@ -855,6 +896,7 @@ private:
     std::filesystem::path source_;
     unsigned limit_;
     std::string display_name_;
+    metadb_handle_list library_items_;
     metadb_handle_list handles_;
     std::string error_;
 };

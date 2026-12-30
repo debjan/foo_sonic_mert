@@ -7,7 +7,7 @@ import numpy as np
 
 from foo_sonic.audio import DIMENSIONS
 from foo_sonic.catalog import Track, open_catalog, save_results
-from foo_sonic.discovery import Recording, save_recordings
+from foo_sonic.discovery import Recording, save_recordings, save_tag_manifest
 from foo_sonic.foobar_bridge import main as bridge_main
 from foo_sonic.library import (
     group_summary, kmeans, one_per_cluster, plan_group_journey, similar_groups, strange_tracks,
@@ -151,6 +151,33 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.assertEqual([match.album for match in matches], ["album b"])
         cached = similar_groups(database, a, 5, probe_missing=False)
         self.assertEqual([match.album for match in cached], ["album b"])
+
+    def test_tag_manifest_seeds_album_discovery_without_probing(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "manifest-albums.sqlite3"
+        a, b = save_tracks(database, folder, [
+            ("a", unit(1.0, 0.0, 0.0)), ("b", unit(0.9, 0.3, 0.0)),
+        ])
+        manifest = folder / "tags.txt"
+        manifest.write_text(
+            "Artist A\tSong A\tAlbum A\t\t\t180\t" + str(a) + "\n"
+            "Artist B\tSong B\tAlbum B\t\t\t180\t" + str(b) + "\n"
+            "malformed line without fields\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(save_tag_manifest(database, manifest), 2)
+        playlist = folder / "albums.m3u8"
+        with (patch("foo_sonic.library.decoder_binary", return_value=None),
+              patch("foo_sonic.discovery.read_recording", side_effect=AssertionError("probed tags"))):
+            with patch("sys.argv", ["foo_sonic.foobar_bridge", "--library-albums",
+                                    "--tags-manifest", str(manifest),
+                                    str(database), str(a), str(playlist),
+                                    str(folder / "albums.log")]):
+                bridge_main()
+            matches = similar_groups(database, a, 5, probe_missing=True)
+        self.assertEqual([match.album for match in matches], ["album b"])
+        lines = playlist.read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(lines, ["#EXTM3U", str(b)])
 
     def test_library_bridge_actions_write_playlists(self):
         folder = Path(self.enterContext(TemporaryDirectory()))

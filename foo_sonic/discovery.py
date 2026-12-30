@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import batched, islice
 import json
-from math import isqrt
+from math import isfinite, isqrt
 from pathlib import Path
 import re
 import sqlite3
@@ -296,6 +296,81 @@ def save_recordings(database: Path, pending: dict) -> None:
             conn.commit()
     except (sqlite3.Error, ValueError, OSError):
         pass
+
+
+def save_tag_manifest(database: Path, manifest: Path) -> int:
+    """Seed the tag cache from a foobar2000 media-library tag manifest.
+
+    Each line holds artist, title, album, album artist, MusicBrainz recording ID,
+    duration and path separated by tabs. Returns the number of cached tracks;
+    malformed lines and database lock failures leave the operation best-effort.
+    """
+    try:
+        with open_catalog(database, write=True, create=False, timeout=1.0) as conn:
+            conn.execute("""
+                CREATE TEMP TABLE tag_manifest (
+                    path_key TEXT PRIMARY KEY,
+                    artist TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    album TEXT NOT NULL,
+                    album_artist TEXT NOT NULL,
+                    musicbrainz_id TEXT,
+                    duration REAL
+                ) WITHOUT ROWID
+            """)
+            batch = []
+            with manifest.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    parts = line.rstrip("\r\n").split("\t")
+                    if len(parts) != 7:
+                        continue
+                    artist, title, album, album_artist, recording_id, duration_text, filename = parts
+                    path = Path(filename)
+                    if not path.is_absolute():
+                        continue
+                    try:
+                        parsed_id = str(UUID(recording_id)) if recording_id else None
+                    except ValueError:
+                        parsed_id = None
+                    try:
+                        duration = float(duration_text) if duration_text else None
+                    except ValueError:
+                        duration = None
+                    if duration is not None and (not isfinite(duration) or duration <= 0):
+                        duration = None
+                    batch.append((
+                        path_key(path), tag_key(artist), tag_key(title), tag_key(album),
+                        tag_key(album_artist), parsed_id, duration,
+                    ))
+                    if len(batch) >= 4096:
+                        conn.executemany(
+                            "INSERT OR REPLACE INTO tag_manifest VALUES (?, ?, ?, ?, ?, ?, ?)", batch
+                        )
+                        batch.clear()
+            if batch:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO tag_manifest VALUES (?, ?, ?, ?, ?, ?, ?)", batch
+                )
+            before = conn.total_changes
+            conn.execute("""
+                INSERT OR REPLACE INTO track_tags
+                    (path_key, mtime_ns, size, artist, title, album, album_artist,
+                     musicbrainz_id, duration)
+                SELECT t.path_key, t.mtime_ns, t.size, m.artist, m.title, m.album,
+                       m.album_artist, m.musicbrainz_id, m.duration
+                FROM tag_manifest m JOIN tracks t ON t.path_key = m.path_key
+                WHERE t.embedding IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM track_tags g
+                    WHERE g.path_key = t.path_key AND g.mtime_ns = t.mtime_ns AND g.size = t.size
+                      AND g.artist IS m.artist AND g.title IS m.title AND g.album IS m.album
+                      AND g.album_artist IS m.album_artist
+                      AND g.musicbrainz_id IS m.musicbrainz_id AND g.duration IS m.duration
+                )
+            """)
+            conn.commit()
+            return conn.total_changes - before
+    except (sqlite3.Error, ValueError, OSError):
+        return 0
 
 
 def same_recording(left: Recording, left_vector: np.ndarray, right: Recording, right_vector: np.ndarray,
