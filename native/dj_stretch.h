@@ -15,5 +15,7 @@ struct StretchOptions {
 
 bool dj_stretch_enabled();
 void toggle_dj_stretch(const SearchRequest& request, StretchOptions (*options)());
+bool sonic_radio_enabled();
+void toggle_sonic_radio(const SearchRequest& request);
 
 }

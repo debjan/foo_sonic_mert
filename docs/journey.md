@@ -99,3 +99,11 @@ It only accepts a bridge if the bridge genuinely helps:
 If you select **three or more tracks** (for example, `Track A → Track B → Track C`), Sonic Journey plans each leg in order and stitches them together into one seamless playlist. Tracks and songs chosen for earlier legs are reserved so later legs do not repeat them.
 
 When **DJ Stretch** runs during playback, it feeds the current track, upcoming track, and previously played tracks into this exact same planner-keeping live transitions smooth without repeating songs you already heard.
+
+## Continue the queue (sonic radio)
+
+Turn on **Playback -> Foo Sonic MERT -> Continue the queue** to keep playback going when the playlist ends. While a track is playing at the end of the active playlist-or when a standalone track is playing with nothing else queued-the radio picks the closest eligible unplayed track to the current song and adds it to the playback queue.
+
+It reuses the same centered fingerprints and outro-to-intro boundary matching as Sonic Journey, but only needs a single step: it shortlists the closest indexed tracks, blends in boundary cost when boundary vectors are available, and skips the current track, missing files, recently played tracks, and different versions of already played songs. If the nearest track shares the current artist, the radio prefers a different artist when one is available.
+
+The recent-played memory keeps the last 100 tracks and resets when you turn the radio off. A track you add to the queue yourself takes priority, **Stop after current** is respected, and the radio works in Default and Random playback order. If no eligible track is left, playback stops normally.

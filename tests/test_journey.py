@@ -11,10 +11,10 @@ from foo_sonic.catalog import (
     Track, backfill_boundaries, encode_boundaries, index_paths, lookup_boundaries, open_catalog,
     save_results,
 )
-from foo_sonic.foobar_bridge import journey_plan
+from foo_sonic.foobar_bridge import journey_plan, radio_next
 from foo_sonic.journey import (
     MIN_CENTER_SAMPLES, audio_tags, auto_route, center_vectors, decode_boundaries, estimate_centering,
-    find_journey, plan_journey, save_boundaries, song_key,
+    find_journey, next_radio_track, plan_journey, save_boundaries, song_key,
 )
 
 
@@ -588,6 +588,135 @@ class JourneyTests(unittest.TestCase):
             route = auto_route({1: Path("mid.wav")}, start, start.copy(), layer, [], 1, 0.0,
                                lambda stops, reserve, *, smoothest=False: [1])
         self.assertEqual(route, [])
+
+    def test_radio_picks_the_closest_unplayed_track(self):
+        files = self.indexed_tracks(6)
+        self.assertEqual(next_radio_track(self.database, files[-1], Path()), files[-2])
+        self.assertEqual(next_radio_track(self.database, files[0], Path()), files[1])
+        self.assertEqual(
+            next_radio_track(self.database, files[-1], Path(), played=[(files[-2], "", "")]),
+            files[-3],
+        )
+        self.assertIsNone(next_radio_track(self.database, files[0], Path(),
+                                           played=[(track, "", "") for track in files]))
+
+    def test_radio_skips_played_songs_and_their_versions(self):
+        files = self.indexed_tracks(5)
+        metadata = {
+            files[4]: {"artist": "Seed Artist", "title": "Seed"},
+            files[3]: {"artist": "Played Artist", "title": "Song"},
+            files[2]: {"artist": "Played Artist", "title": "Song (Live)"},
+            files[1]: {"artist": "Other Artist", "title": "Next"},
+            files[0]: {"artist": "Third Artist", "title": "Far"},
+        }
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
+            result = next_radio_track(
+                self.database, files[4], Path(),
+                played=[(files[3], "Played Artist", "Song")],
+            )
+        self.assertEqual(result, files[1])
+
+    def test_radio_uses_boundary_vectors_and_missing_files(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "radio-boundary.sqlite3"
+        files = []
+        with open_catalog(database, write=True) as conn:
+            results = []
+            for name in ("seed", "near", "edge", "far"):
+                path = folder / f"{name}.wav"
+                path.write_bytes(b"test")
+                files.append(path)
+            bases = {
+                files[0]: [1.0, 0.0, 0.0],
+                files[1]: [np.cos(0.1), np.sin(0.1), 0.0],
+                files[2]: [np.cos(0.5), np.sin(0.5), 0.0],
+                files[3]: [0.0, 1.0, 0.0],
+            }
+            for path, base in bases.items():
+                vector = np.zeros(DIMENSIONS, dtype="<f4")
+                vector[:len(base)] = base
+                results.append((Track.read(path), vector.tobytes(), None))
+            save_results(conn, results)
+
+            def axis(index):
+                vector = np.zeros(DIMENSIONS, dtype="<f4")
+                vector[index] = 1.0
+                return vector
+
+            x, y, z = axis(3), axis(4), axis(5)
+            boundary_rows = {
+                files[0]: (z, x),
+                files[1]: (y, y),
+                files[2]: (x, y),
+                files[3]: (z, z),
+            }
+            for path, (start, end) in boundary_rows.items():
+                track = Track.read(path)
+                conn.execute(
+                    "INSERT OR REPLACE INTO track_boundaries VALUES (?, ?, ?, ?, ?)",
+                    (track.key, track.mtime_ns, track.size, *encode_boundaries(start, end)),
+                )
+            conn.commit()
+        self.enterContext(patch("foo_sonic.journey.decoder_binary", return_value=None))
+        self.assertEqual(next_radio_track(database, files[0], Path()), files[2])
+        self.assertEqual(next_radio_track(database, files[0], Path(), use_boundaries=False), files[1])
+        self.assertEqual(next_radio_track(database, files[0], Path(), boundary_weight=0.0), files[1])
+        files[2].unlink()
+        self.assertEqual(next_radio_track(database, files[0], Path(), boundary_weight=0.0), files[1])
+
+    def test_radio_prefers_a_different_artist_when_possible(self):
+        files = self.indexed_tracks(4)
+        metadata = {
+            files[3]: {"artist": "Seed Artist", "title": "Seed"},
+            files[2]: {"artist": "Seed Artist", "title": "Same Artist"},
+            files[1]: {"artist": "Other Artist", "title": "Other"},
+            files[0]: {"artist": "Third Artist", "title": "Far"},
+        }
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
+            self.assertEqual(next_radio_track(self.database, files[3], Path()), files[1])
+            metadata[files[1]]["artist"] = "Seed Artist"
+            metadata[files[0]]["artist"] = "Seed Artist"
+            with open_catalog(self.database, write=True) as conn:
+                conn.execute("DELETE FROM track_tags")
+                conn.commit()
+            self.assertEqual(next_radio_track(self.database, files[3], Path()), files[2])
+
+    def test_radio_skips_boundary_embedding_when_no_candidates_have_boundaries(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "radio-empty-boundaries.sqlite3"
+        count = MIN_CENTER_SAMPLES + 4
+        files, results = [], []
+        for index, radians in enumerate(np.linspace(0, np.pi / 2, count)):
+            path = folder / f"track_{index:03d}.wav"
+            path.write_bytes(b"test")
+            files.append(path)
+            vector = np.zeros(DIMENSIONS, dtype="<f4")
+            vector[:2] = [np.cos(radians), np.sin(radians)]
+            results.append((Track.read(path), vector.tobytes(), None))
+        with open_catalog(database, write=True) as conn:
+            save_results(conn, results)
+        self.enterContext(patch("foo_sonic.journey.decoder_binary", return_value=None))
+        with patch("foo_sonic.journey.Embedder", side_effect=AssertionError("should not load model")):
+            result = next_radio_track(database, files[-1], Path())
+        self.assertEqual(result, files[-2])
+
+    def test_radio_bridge_reads_played_history_and_excludes_versions(self):
+        files = self.indexed_tracks(4)
+        metadata = {
+            files[3]: {"artist": "Artist", "title": "Seed"},
+            files[2]: {"artist": "Artist", "title": "Played"},
+            files[1]: {"artist": "Artist", "title": "Played (Live)"},
+            files[0]: {"artist": "Artist", "title": "Free"},
+        }
+        manifest = self.database.with_name("radio-manifest.txt")
+        manifest.write_text(f"0\t{files[3]}\n", encoding="utf-8")
+        with patch("foo_sonic.journey.audio_tags", side_effect=lambda path, *_: metadata.get(path, {})):
+            self.assertEqual(radio_next(self.database, manifest, Path()), files[2])
+            manifest.write_text(f"0\t{files[3]}\nplayed\t{files[2]}\tArtist\tPlayed\n", encoding="utf-8")
+            self.assertEqual(radio_next(self.database, manifest, Path()), files[0])
+            manifest.write_text(f"1\t{files[3]}\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "invalid radio plan"):
+                radio_next(self.database, manifest, Path())
 
     def test_auto_route_compares_boundary_blended_direct_distance(self):
         folder = Path(self.enterContext(TemporaryDirectory()))

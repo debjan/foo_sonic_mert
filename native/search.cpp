@@ -481,6 +481,61 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
     return result;
 }
 
+std::optional<std::string> find_radio_next(const fs::path& root, const fs::path& database,
+                                           const fs::path& seed, const JourneyOptions& settings,
+                                           const std::function<void()>& guard,
+                                           const SearchProgress& report) {
+    const auto python = backend_python(root, database);
+    const auto seed_text = seed.u8string();
+    std::error_code error;
+    if (!seed.is_absolute() || seed_text.find_first_of(u8"\t\n\r") != std::u8string::npos ||
+        !is_local_audio_file(seed, error)) {
+        throw std::runtime_error("The currently playing track is not an accessible file.");
+    }
+    if (!std::isfinite(settings.boundary_weight) || settings.boundary_weight < 0.0 ||
+        settings.boundary_weight > 1.0) {
+        throw std::runtime_error("Boundary weight must be between 0 and 1.");
+    }
+    BackendFiles files(L"radio-next.m3u8");
+    std::ofstream manifest(files.manifest, std::ios::binary);
+    if (!manifest) throw std::runtime_error("Could not open the sonic radio plan for writing.");
+    manifest << "0\t" << reinterpret_cast<const char*>(seed_text.c_str()) << '\n';
+    for (const auto& track : settings.played) {
+        guard();
+        const auto path = track.path.u8string();
+        if (!track.path.is_absolute() || path.find_first_of(u8"\t\n\r") != std::u8string::npos) {
+            throw std::runtime_error("Invalid path for a recently played radio track.");
+        }
+        manifest << "played\t" << reinterpret_cast<const char*>(path.c_str())
+                 << '\t' << track.artist << '\t' << track.title << '\n';
+    }
+    manifest.close();
+    if (!manifest) throw std::runtime_error("Could not save the sonic radio plan.");
+
+    std::vector<std::wstring> options{L"--radio-next"};
+    append_device_option(options, settings.device);
+    if (report) options.emplace_back(L"--report-search");
+    if (!settings.use_boundaries) {
+        options.emplace_back(L"--no-boundaries");
+    } else if (settings.boundary_weight != default_boundary_weight) {
+        std::wostringstream weight;
+        weight.imbue(std::locale::classic());
+        weight << std::setprecision(std::numeric_limits<double>::max_digits10) << settings.boundary_weight;
+        options.emplace_back(L"--boundary-weight");
+        options.push_back(weight.str());
+    }
+    BackendLog log(files.log);
+    const auto update = [&](const std::string& line) { report_search_progress(line, report); };
+    run_backend(python, root, database, files.manifest, files, "Sonic radio", [&] {
+        guard();
+        log.poll(update);
+    }, options);
+    log.poll(update, true);
+    auto result = read_playlist(files.output, 1);
+    if (result.empty()) return std::nullopt;
+    return result.front();
+}
+
 IndexSummary index_library(const fs::path& root, const fs::path& database, unsigned workers,
                            const WriteLibraryPaths& write_paths, const IndexProgress& progress,
                            const std::function<void()>& guard, bool create_index, const NativeDecode& decode,

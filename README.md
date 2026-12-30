@@ -34,6 +34,7 @@ The component and engine are kept separate.
 - Choose **Discover similar tracks** for a more varied set of results (also works with several selected tracks).
 - Select two or more tracks and choose **Create sonic journey** to build a route between them.
 - Use **Playback -> Foo Sonic MERT -> DJ Stretch** to add automatic transitions during playback.
+- Use **Playback -> Foo Sonic MERT -> Continue the queue** to keep playing when the playlist ends by queueing the closest sounding track that has not played recently.
 - Open **Library -> Foo Sonic MERT -> Index status** to review coverage, retry failed files or clean up unavailable paths.
 
 After indexing, use **Index new or changed tracks** again to process new or changed files. The default analysis concurrency is 4; it can be set under **Library -> Foo Sonic MERT -> Parallel analyses**.

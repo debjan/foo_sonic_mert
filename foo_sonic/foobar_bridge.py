@@ -198,6 +198,13 @@ def read_seed_manifest(manifest: Path) -> tuple[list[Path], list[Path]]:
     return likes, dislikes
 
 
+def read_played_track(fields: str) -> tuple[Path, str, str]:
+    parts = fields.split("\t")
+    if len(parts) != 3 or not Path(parts[0]).is_absolute():
+        raise ValueError("Foo Sonic MERT received an invalid previously played track.")
+    return Path(parts[0]), parts[1], parts[2]
+
+
 def journey_plan(database: Path, manifest: Path, model: Path, *,
                  minimum=None, maximum=None, duration_file=None, auto_max=None, report=None,
                  allow_repeated_stops=False, device=None, no_boundaries=False,
@@ -209,10 +216,7 @@ def journey_plan(database: Path, manifest: Path, model: Path, *,
         for row in stream:
             count, _, path = row.rstrip("\n").partition("\t")
             if count == "played":
-                parts = path.split("\t")
-                if len(parts) != 3 or not Path(parts[0]).is_absolute():
-                    raise ValueError("Foo Sonic MERT received an invalid previously played track.")
-                played.append((Path(parts[0]), parts[1], parts[2]))
+                played.append(read_played_track(path))
                 continue
             if not count.isascii() or not count.isdecimal() or not Path(path).is_absolute():
                 raise ValueError("Foo Sonic MERT received an invalid journey plan.")
@@ -230,6 +234,31 @@ def journey_plan(database: Path, manifest: Path, model: Path, *,
     )
 
 
+def radio_next(database: Path, manifest: Path, model: Path, *,
+               minimum=None, maximum=None, duration_file=None, report=None,
+               device=None, no_boundaries=False, boundary_weight=None) -> Path | None:
+    from .journey import BOUNDARY_WEIGHT, next_radio_track
+
+    tracks, played = [], []
+    with manifest.open(encoding="utf-8-sig") as stream:
+        for row in stream:
+            count, _, path = row.rstrip("\n").partition("\t")
+            if count == "played":
+                played.append(read_played_track(path))
+                continue
+            if count != "0" or not Path(path).is_absolute():
+                raise ValueError("Foo Sonic MERT received an invalid radio plan.")
+            tracks.append(Path(path))
+    if len(tracks) != 1:
+        raise ValueError("Foo Sonic MERT received an invalid radio plan.")
+    return next_radio_track(
+        database, tracks[0], model, played=played,
+        bounds=(minimum, maximum), duration_file=duration_file, report=report,
+        device=device, use_boundaries=not no_boundaries,
+        boundary_weight=BOUNDARY_WEIGHT if boundary_weight is None else boundary_weight,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
@@ -241,6 +270,7 @@ def main() -> None:
     action.add_argument("--apply-cleanup", action="store_true")
     action.add_argument("--journey", type=Path, metavar="DESTINATION")
     action.add_argument("--journey-plan", action="store_true")
+    action.add_argument("--radio-next", action="store_true")
     action.add_argument("--discover", action="store_true")
     parser.add_argument("--seeds", action="store_true",
                         help="read a '+'/'-' seed manifest instead of a single seed audio file")
@@ -271,25 +301,25 @@ def main() -> None:
         parser.error("--auto-max requires --journey-plan")
     if args.allow_repeated_stops and not args.journey_plan:
         parser.error("--allow-repeated-stops requires --journey-plan")
-    if args.no_boundaries and not args.journey_plan:
-        parser.error("--no-boundaries requires --journey-plan")
-    if args.boundary_weight is not None and not args.journey_plan:
-        parser.error("--boundary-weight requires --journey-plan")
+    if args.no_boundaries and not (args.journey_plan or args.radio_next):
+        parser.error("--no-boundaries requires --journey-plan or --radio-next")
+    if args.boundary_weight is not None and not (args.journey_plan or args.radio_next):
+        parser.error("--boundary-weight requires --journey-plan or --radio-next")
     if args.workers is not None and not (args.index or args.retry_failed or args.backfill_boundaries):
         parser.error("--workers requires --index, --retry-failed or --backfill-boundaries")
     if args.include_unindexed and not args.index_status:
         parser.error("--include-unindexed requires --index-status")
     if args.boundaries and not args.index:
         parser.error("--boundaries requires --index")
-    if args.seeds and not (args.journey is None and not args.journey_plan and not args.index
-                           and not args.index_status and not args.backfill_boundaries
+    if args.seeds and not (args.journey is None and not args.journey_plan and not args.radio_next
+                           and not args.index and not args.index_status and not args.backfill_boundaries
                            and not args.retry_failed and not args.preview_cleanup
                            and not args.apply_cleanup):
         parser.error("--seeds requires a similarity or discovery search")
-    if args.ranking is not None and not (args.journey is None and not args.journey_plan and not args.index
-                                         and not args.index_status and not args.backfill_boundaries
-                                         and not args.retry_failed and not args.preview_cleanup
-                                         and not args.apply_cleanup):
+    if args.ranking is not None and not (args.journey is None and not args.journey_plan and not args.radio_next
+                                         and not args.index and not args.index_status
+                                         and not args.backfill_boundaries and not args.retry_failed
+                                         and not args.preview_cleanup and not args.apply_cleanup):
         parser.error("--ranking requires a similarity or discovery search")
     workers = args.workers if args.workers is not None else DEFAULT_INDEX_WORKERS
     report = report_search_progress if args.report_search else None
@@ -331,6 +361,12 @@ def main() -> None:
                                               no_boundaries=args.no_boundaries,
                                               boundary_weight=args.boundary_weight,
                                               device=args.device)
+                    elif args.radio_next:
+                        track = radio_next(args.database, args.input, model, minimum=args.min_duration,
+                                           maximum=args.max_duration, duration_file=args.duration_metadata,
+                                           report=report, no_boundaries=args.no_boundaries,
+                                           boundary_weight=args.boundary_weight, device=args.device)
+                        tracks = [] if track is None else [track]
                     elif args.journey:
                         from .journey import find_journey
 

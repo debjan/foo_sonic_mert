@@ -24,6 +24,7 @@ from .discovery import (
 DEFAULT_INTERMEDIATE_TRACKS = 9
 MAX_INTERMEDIATE_TRACKS = 20
 CANDIDATES_PER_STOP = 192
+RADIO_CANDIDATES = 512
 NO_DURATION_LIMIT = (None, None)
 MIN_CENTER_SAMPLES = 64
 # Heuristics for this embedding model, expressed as cosine distances.
@@ -569,6 +570,188 @@ def plan_journey(database: Path, tracks: list[Path], gaps: list[int], model: Pat
     save_recordings(database, pending)
     save_boundaries(database, pending_boundaries)
     return result
+
+
+def next_radio_track(database: Path, seed: Path, model: Path, *,
+                     played=(), bounds=NO_DURATION_LIMIT, duration_file=None,
+                     device=None, use_boundaries=True, boundary_weight=BOUNDARY_WEIGHT,
+                     center=True, report=None) -> Path | None:
+    """Pick the closest eligible unplayed indexed track after seed for sonic radio."""
+    if (not isinstance(boundary_weight, (int, float)) or not math.isfinite(boundary_weight)
+            or not 0 <= boundary_weight <= 1):
+        raise ValueError("Boundary weight must be between 0 and 1.")
+    minimum, maximum = bounds
+    if ((minimum is not None and (not math.isfinite(minimum) or minimum < 0)) or
+            (maximum is not None and (not math.isfinite(maximum) or maximum < 0))):
+        raise ValueError("Track durations must be non-negative.")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError("The minimum track duration must not exceed the maximum.")
+    seed = seed.absolute()
+    seed_track = Track.read(seed)
+    ffprobe = decoder_binary("ffprobe")
+    pending = {}
+    pending_boundaries = {}
+
+    def probe(path, probe_duration=False):
+        return recording_from_tags(audio_tags(path, ffprobe, probe_duration))
+
+    reader = RecordingReader(probe, database, pending)
+
+    @cache
+    def inspect(path, probe_duration=False):
+        return recording_tags(reader(path, probe_duration))
+
+    try:
+        reserved_songs = selected_songs(dict.fromkeys([seed]), inspect, False)
+        excluded_keys = {seed_track.key}
+        for path, artist, title in played:
+            excluded_keys.add(path_key(path))
+            if song := song_key({"artist": artist, "title": title}, path):
+                reserved_songs.add(song)
+        result = _radio_candidate(
+            database, seed_track, model, excluded_keys, reserved_songs, bounds, duration_file,
+            inspect, report, device, pending_boundaries=pending_boundaries,
+            use_boundaries=use_boundaries, boundary_weight=boundary_weight, center=center,
+        )
+    finally:
+        reader.close()
+    save_recordings(database, pending)
+    save_boundaries(database, pending_boundaries)
+    return result
+
+
+def _radio_candidate(database, seed, model, excluded_keys, reserved_songs, bounds, duration_file,
+                     inspect, report, device, *, pending_boundaries, use_boundaries,
+                     boundary_weight, center) -> Path | None:
+    if pending_boundaries is None:
+        pending_boundaries = {}
+    with open_catalog(database) as conn:
+        conn.execute("BEGIN")
+        restricted = bounds != NO_DURATION_LIMIT
+        has_boundaries = use_boundaries and boundary_weight > 0 and has_boundary_cache(conn)
+        space = estimate_centering(conn, has_boundaries=has_boundaries) if center else None
+        mean_vector = space.mean if space is not None else None
+        start_mean = (space.start_mean if space.start_mean is not None else space.mean) if space is not None else None
+        end_mean = (space.end_mean if space.end_mean is not None else space.mean) if space is not None else None
+        embedder = None
+
+        def require_embedder():
+            nonlocal embedder
+            if embedder is None:
+                embedder = Embedder(model, device=device)
+                require_model_pipeline(conn, model)
+            return embedder
+
+        def vector(track):
+            cached = lookup(conn, track.key)
+            if cached and cached[:2] == (track.mtime_ns, track.size) and cached[2] is not None:
+                return np.frombuffer(cached[2], dtype="<f4")
+            if report is not None:
+                report("Analyzing the radio seed track.")
+            return require_embedder().embed(track.path)
+
+        def boundary_pair(track):
+            if has_boundaries:
+                decoded = decode_boundaries(lookup_boundaries(conn, track.key, track.mtime_ns, track.size))
+                if decoded is not None:
+                    return decoded
+            try:
+                start_boundary, end_boundary = require_embedder().embed_boundaries(track.path)
+                encoded = encode_boundaries(start_boundary, end_boundary)
+            except (TrackError, OSError, ValueError, TypeError, ImportError, AttributeError):
+                return None
+            pending_boundaries[track.key] = (track.mtime_ns, track.size, *encoded)
+            return start_boundary, end_boundary
+
+        excluded_ids = set()
+        for key in excluded_keys:
+            row = conn.execute("SELECT id FROM tracks WHERE path_key = ?", (key,)).fetchone()
+            if row:
+                excluded_ids.add(row[0])
+        if restricted:
+            cache_durations(conn, duration_file)
+        minimum, maximum = bounds
+        if bounds == NO_DURATION_LIMIT:
+            selection = "FROM tracks t WHERE t.embedding IS NOT NULL"
+            parameters = ()
+        else:
+            selection = """
+                FROM tracks t LEFT JOIN journey_durations d ON t.path_key = d.path_key
+                WHERE t.embedding IS NOT NULL AND (d.seconds IS NULL OR d.seconds BETWEEN ? AND ?)
+            """
+            parameters = (minimum if minimum is not None else 0, maximum if maximum is not None else math.inf)
+        seed_vector = center_vectors(vector(seed), mean_vector)
+        excluded_array = np.asarray(sorted(excluded_ids), dtype=np.int64)
+        empty = (np.empty(0, dtype=np.int64), np.empty((0, DIMENSIONS), dtype=np.float32),
+                 np.empty(0, dtype=np.float32))
+        shortlisted = empty
+        for rows in embedding_batches(conn, selection, parameters, report=report):
+            ids = np.fromiter((row[0] for row in rows), dtype=np.int64, count=len(rows))
+            matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(-1, DIMENSIONS)
+            keep = ~np.isin(ids, excluded_array)
+            if not keep.all():
+                ids, matrix = ids[keep], matrix[keep]
+            if len(ids) == 0:
+                continue
+            if mean_vector is not None:
+                matrix = center_vectors(matrix, mean_vector)
+            scores = np.einsum("ij,j->i", matrix, seed_vector)
+            shortlisted = shortlist(ids, matrix, scores, shortlisted, RADIO_CANDIDATES)
+        ids, vectors, _ = shortlisted
+        if len(ids) == 0:
+            return None
+        distances = np.clip(1 - np.einsum("ij,j->i", vectors, seed_vector), 0, 2)
+        if has_boundaries:
+            starts = {}
+            for item, row in cached_boundary_ids(conn, (int(value) for value in ids)).items():
+                decoded = decode_boundaries(row)
+                if decoded is not None:
+                    starts[item] = center_vectors(decoded[0], start_mean)
+            if starts:
+                source_pair = boundary_pair(seed)
+                source_end = center_vectors(source_pair[1], end_mean) if source_pair is not None else None
+                if source_end is not None:
+                    boundaries = RouteBoundaries(source_end, None, starts, {}, weight=boundary_weight)
+                    distances = blend_distances(distances[None, :], endpoint_boundary(source_end),
+                                                boundaries.start_matrix(ids), boundary_weight)[0]
+        paths, durations = {}, {}
+        query = (
+            "SELECT t.path, d.seconds FROM tracks t LEFT JOIN journey_durations d "
+            "ON t.path_key = d.path_key WHERE t.id = ?" if restricted
+            else "SELECT path, NULL FROM tracks WHERE id = ?"
+        )
+        for item in ids:
+            filename, length = conn.execute(query, (int(item),)).fetchone()
+            paths[int(item)] = Path(filename)
+            if length is not None:
+                durations[int(item)] = length
+        order = np.lexsort((ids, distances))
+        seed_record = inspect(seed.path)
+        seed_artist = compact_tag(seed_record.get("artist", "")) if seed_record else ""
+        fallback = None
+        for index in order:
+            item = int(ids[index])
+            path = paths[item]
+            if not isfile(path):
+                continue
+            record = inspect(path, restricted and item not in durations)
+            if record is None:
+                continue
+            if restricted:
+                length = durations.get(item, record.get("duration"))
+                if (length is None or (minimum is not None and length < minimum) or
+                        (maximum is not None and length > maximum)):
+                    continue
+            song = song_key(record, path)
+            if song is not None and song in reserved_songs:
+                continue
+            artist = compact_tag(record.get("artist", ""))
+            if seed_artist and artist == seed_artist:
+                if fallback is None:
+                    fallback = path
+                continue
+            return path
+        return fallback
 
 
 def fill_journey(database, seeds, gaps, model, require_full, on_segment, bounds, duration_file, automatic,

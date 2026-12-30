@@ -21,13 +21,14 @@
 #include <string_view>
 #include <utility>
 
-DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.2", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
+DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.3", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
 VALIDATE_COMPONENT_FILENAME("foo_sonic_mert.dll");
 
 namespace {
 
 constexpr GUID dj_stretch_group_id = {0xe8d1e189, 0x4ade, 0x4e2b, {0x91, 0x52, 0x86, 0xac, 0xd7, 0x2b, 0xce, 0x8f}};
 constexpr GUID dj_stretch_action_id = {0xb3986ec2, 0x97c1, 0x4ace, {0xa7, 0xa5, 0x9f, 0xb8, 0x24, 0x49, 0xd5, 0x3e}};
+constexpr GUID sonic_radio_action_id = {0x754e5cf6, 0x5824, 0x445c, {0x8a, 0xa0, 0xec, 0x64, 0xb4, 0xa6, 0x48, 0x67}};
 constexpr GUID stretch_playlist_action_id = {0x04003661, 0x2d3c, 0x45b8, {0xbb, 0x7b, 0xd4, 0xcd, 0x69, 0x6b, 0xa9, 0xad}};
 constexpr GUID dj_stretch_count_id = {0xc655309e, 0x9f56, 0x4bb0, {0xb8, 0x32, 0xe9, 0x09, 0x20, 0x6d, 0xd8, 0x73}};
 constexpr GUID dj_stretch_auto_id = {0x69cecb6f, 0xb138, 0x4a99, {0x9b, 0x5d, 0xe8, 0x57, 0xb0, 0x1a, 0x61, 0xa3}};
@@ -1590,23 +1591,27 @@ void create_stretch_playlist() {
 }
 
 class StretchCommand : public mainmenu_commands {
-    enum Command { stretch, track_counts, create_playlist };
+    enum Command { stretch, radio, track_counts, create_playlist };
 
 public:
     GUID get_parent() override { return dj_stretch_group_id; }
-    t_uint32 get_command_count() override { return 3; }
+    t_uint32 get_command_count() override { return 4; }
     GUID get_command(t_uint32 index) override {
         if (index == stretch) return dj_stretch_action_id;
+        if (index == radio) return sonic_radio_action_id;
         return index == track_counts ? track_counts_action_id : stretch_playlist_action_id;
     }
     void get_name(t_uint32 index, pfc::string_base& out) override {
         if (index == stretch) out = "DJ Stretch";
+        else if (index == radio) out = "Continue the queue";
         else if (index == track_counts) out = "Track counts…";
         else out = "Create DJ Stretch playlist…";
     }
     bool get_description(t_uint32 index, pfc::string_base& out) override {
         if (index == stretch) out = "Toggle sonic transitions in Default or Random playback order.";
-        else if (index == track_counts) {
+        else if (index == radio) {
+            out = "Keep playback going when the playlist ends by queueing the closest unplayed track.";
+        } else if (index == track_counts) {
             out = "Choose the track count for similarity searches and the mode and limits for DJ Stretch.";
         } else {
             out = "Create a new playlist with sonic transitions between the tracks in the active playlist.";
@@ -1615,7 +1620,8 @@ public:
     }
     bool get_display(t_uint32 index, pfc::string_base& out, t_uint32& flags) override {
         get_name(index, out);
-        flags = index == stretch && sonic::dj_stretch_enabled() ? flag_checked : 0;
+        flags = (index == stretch && sonic::dj_stretch_enabled()) ||
+                (index == radio && sonic::sonic_radio_enabled()) ? flag_checked : 0;
         return true;
     }
     void execute(t_uint32 index, ctx_t) override {
@@ -1628,12 +1634,17 @@ public:
                 create_stretch_playlist();
                 return;
             }
+            const bool is_radio = index == radio;
             sonic::SearchRequest request;
-            if (!sonic::dj_stretch_enabled()) {
+            if (is_radio ? !sonic::sonic_radio_enabled() : !sonic::dj_stretch_enabled()) {
                 auto config = configuration();
                 request.root = std::move(config.root);
                 request.database = std::move(config.index);
                 request.device = configured_device();
+            }
+            if (is_radio) {
+                sonic::toggle_sonic_radio(request);
+                return;
             }
             sonic::toggle_dj_stretch(request, [] {
                 const bool automatic = dj_stretch_auto.get();

@@ -138,6 +138,12 @@ std::vector<std::string> find_journey(const std::filesystem::path& root,
                                     const std::function<void(std::size_t, std::size_t)>& progress,
                                     const std::function<void()>& guard,
                                     const SearchProgress& report = {});
+std::optional<std::string> find_radio_next(const std::filesystem::path& root,
+                                           const std::filesystem::path& database,
+                                           const std::filesystem::path& seed,
+                                           const JourneyOptions& settings,
+                                           const std::function<void()>& guard,
+                                           const SearchProgress& report = {});
 IndexSummary index_library(const std::filesystem::path& root, const std::filesystem::path& database, unsigned workers,
                            const WriteLibraryPaths& write_paths, const IndexProgress& progress,
                            const std::function<void()>& guard, bool create_index = false,
