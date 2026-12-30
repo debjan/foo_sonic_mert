@@ -14,6 +14,7 @@ from .audio import DIMENSIONS, Embedder, TrackError, decoder_binary
 from .catalog import (
     BOUNDARY_BYTES, CALIBRATION_SAMPLES, Track, cached_boundary_ids, embedding_batches, encode_boundaries,
     has_boundary_cache, lookup, lookup_boundaries, open_catalog, path_key, require_model_pipeline,
+    sample_embedding_rows,
 )
 from .discovery import (
     AUTO_COMFORT_DISTANCE, AUTO_COMFORT_NN_SCALE, Recording, RecordingReader, compact_tag, load_thresholds,
@@ -54,22 +55,15 @@ def estimate_centering(conn: sqlite3.Connection, *, samples: int = CALIBRATION_S
                        has_boundaries: bool = False) -> EmbeddingSpace | None:
     """Estimate catalog mean and centered comfort distance from a bounded stride sample."""
     try:
-        total, = conn.execute("SELECT count(*) FROM tracks WHERE embedding IS NOT NULL").fetchone()
-    except sqlite3.Error:
-        return None
-    if total < MIN_CENTER_SAMPLES:
-        return None
-    stride = max(1, total // samples)
-    try:
-        rows = conn.execute(
-            "SELECT embedding FROM tracks WHERE embedding IS NOT NULL AND id % ? = 0 ORDER BY id LIMIT ?",
-            (stride, samples),
-        ).fetchall()
+        rows = sample_embedding_rows(conn, samples)
     except sqlite3.Error:
         return None
     if len(rows) < MIN_CENTER_SAMPLES:
         return None
-    matrix = np.frombuffer(b"".join(row[0] for row in rows), dtype="<f4").reshape(-1, DIMENSIONS)
+    embeddings = b"".join(row[1] for row in rows)
+    if not embeddings:
+        return None
+    matrix = np.frombuffer(embeddings, dtype="<f4").reshape(-1, DIMENSIONS)
     matrix = matrix.astype(np.float64)
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     matrix /= np.where(norms > 1e-12, norms, 1.0)
@@ -85,6 +79,8 @@ def estimate_centering(conn: sqlite3.Connection, *, samples: int = CALIBRATION_S
     comfort = float(np.clip(AUTO_COMFORT_NN_SCALE * float(np.median(nearest_distances)), 0.01, 0.5))
     start_mean = end_mean = None
     if has_boundaries:
+        total, = conn.execute("SELECT count(*) FROM tracks WHERE embedding IS NOT NULL").fetchone()
+        stride = max(1, total // samples)
         start_mean, end_mean = estimate_boundary_means(conn, stride, samples)
     return EmbeddingSpace(mean64.astype(np.float32), comfort, start_mean, end_mean)
 

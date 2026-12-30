@@ -17,7 +17,7 @@ flowchart TD
     C --> D["Local SQLite catalog (768-number fingerprints)"]
 
     B -. "Optional start/end 5s slices" .-> C
-    A -. "Cached via FFprobe" .-> T["Track tags (artist, title, album, duration)"]
+    A -. "Cached via media library or FFprobe" .-> T["Track tags (artist, title, album, duration)"]
     D --> CAL["Automatic library calibration and centering"]
 
     D --> SIM["Similarity: closest tracks by sound"]

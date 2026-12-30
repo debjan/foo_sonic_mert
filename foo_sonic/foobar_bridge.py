@@ -332,6 +332,11 @@ def main() -> None:
     report = report_search_progress if args.report_search else None
     with args.log.open("w", encoding="utf-8", newline="\n") as log, redirect_stdout(log), redirect_stderr(log):
         try:
+            if args.tags_manifest is not None and (
+                    args.journey is not None or args.journey_plan or args.library_albums or args.discover):
+                from .discovery import seed_tag_manifest
+
+                seed_tag_manifest(args.database, args.tags_manifest)
             fallback = None
             if args.native_decoder is not None:
                 from .native_audio import NativeDecoder
@@ -388,10 +393,6 @@ def main() -> None:
                             tracks = [match.path for match in strange_tracks(
                                 args.database, limit, report=report)]
                         else:
-                            if args.tags_manifest is not None:
-                                from .discovery import save_tag_manifest
-
-                                save_tag_manifest(args.database, args.tags_manifest)
                             _, matches = group_discovery(
                                 args.database, args.input, limit, group_by="album", report=report)
                             tracks = [match.path for match in matches]

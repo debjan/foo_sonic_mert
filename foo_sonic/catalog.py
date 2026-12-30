@@ -349,6 +349,40 @@ def lookup_calibration(conn: sqlite3.Connection) -> Calibration | None:
     return Calibration(*row) if row is not None else None
 
 
+def sample_embedding_rows(conn: sqlite3.Connection, limit: int) -> list[tuple[int, bytes]]:
+    """Return up to limit embedding rows spread across the primary-key range.
+
+    Looking rows up by evenly spaced primary keys avoids scanning the whole
+    embedding table, which is expensive when embeddings are stored inline.
+    """
+    if limit <= 0:
+        return []
+    try:
+        first, last = conn.execute("SELECT min(id), max(id) FROM tracks").fetchone()
+    except sqlite3.Error:
+        return []
+    if first is None or last is None:
+        return []
+    if last - first + 1 <= limit:
+        return conn.execute(
+            "SELECT id, embedding FROM tracks WHERE embedding IS NOT NULL ORDER BY id"
+        ).fetchall()
+    if limit == 1:
+        targets = [first]
+    else:
+        targets = [first + (last - first) * index // (limit - 1) for index in range(limit)]
+    rows = []
+    for offset in range(0, len(targets), 512):
+        chunk = targets[offset:offset + 512]
+        placeholders = ",".join("?" * len(chunk))
+        rows.extend(conn.execute(
+            f"SELECT id, embedding FROM tracks WHERE id IN ({placeholders}) "
+            "AND embedding IS NOT NULL ORDER BY id", chunk
+        ).fetchall())
+    rows.sort(key=lambda row: row[0])
+    return rows
+
+
 def sample_embeddings(conn: sqlite3.Connection, samples: int = CALIBRATION_SAMPLES) -> Calibration | None:
     try:
         total, = conn.execute("SELECT count(*) FROM tracks WHERE embedding IS NOT NULL").fetchone()
@@ -630,9 +664,12 @@ def backfill_boundaries(conn: sqlite3.Connection, embedder: Embedder, workers: i
     return {**stats, "seconds": round(monotonic() - started, 3)}
 
 
-def embedding_batches(conn, selection, parameters=(), *, report=None):
+def embedding_batches(conn, selection, parameters=(), *, report=None, fast_count=False):
     if report is not None:
-        total, = conn.execute("SELECT count(*) " + selection, parameters).fetchone()
+        if fast_count:
+            total, = conn.execute("SELECT count(*) FROM tracks").fetchone()
+        else:
+            total, = conn.execute("SELECT count(*) " + selection, parameters).fetchone()
         if total:
             report(f"Index scan 0% (0/{total} candidates examined).")
         else:
@@ -647,6 +684,8 @@ def embedding_batches(conn, selection, parameters=(), *, report=None):
             if percent >= next_percent:
                 report(f"Index scan {percent}% ({examined}/{total} candidates examined).")
                 next_percent = (percent // 25 + 1) * 25
+    if report is not None and fast_count and examined and examined != total:
+        report(f"Index scan 100% ({examined}/{examined} candidates examined).")
 
 
 def load_similarity_paths(conn: sqlite3.Connection, manifest: Path) -> None:

@@ -278,6 +278,18 @@ void write_seed_manifest(const fs::path& path, const SearchRequest& request,
     if (!manifest) throw std::runtime_error("Could not save the list of seed tracks.");
 }
 
+void append_tags_manifest(const BackendFiles& files, std::vector<std::wstring>& options,
+                          const WriteLibraryTags& write_tags) {
+    if (!write_tags) return;
+    std::ofstream manifest(files.tags, std::ios::binary);
+    if (!manifest) throw std::runtime_error("Could not write the list of library tags.");
+    write_tags(manifest);
+    manifest.close();
+    if (!manifest) throw std::runtime_error("Could not save the list of library tags.");
+    options.emplace_back(L"--tags-manifest");
+    options.push_back(files.tags.native());
+}
+
 }
 
 fs::path utf8_path(const std::string& path) {
@@ -291,7 +303,8 @@ bool is_local_audio_file(const fs::path& path, std::error_code& error) {
 std::vector<std::string> find_neighbors(const SearchRequest& request,
                                         const std::function<void()>& guard,
                                         const SearchProgress& report,
-                                        const WriteLibraryPaths& write_candidates) {
+                                        const WriteLibraryPaths& write_candidates,
+                                        const WriteLibraryTags& write_tags) {
     if (request.limit < 1 || request.limit > max_neighbor_count) {
         throw std::runtime_error("The number of similar tracks must be between 1 and 100.");
     }
@@ -325,6 +338,7 @@ std::vector<std::string> find_neighbors(const SearchRequest& request,
         options.emplace_back(L"--candidate-paths");
         options.push_back(files.manifest.native());
     }
+    if (request.discovery) append_tags_manifest(files, options, write_tags);
     if (request.limit != default_neighbor_count) {
         options.emplace_back(L"--limit");
         options.push_back(std::to_wstring(request.limit));
@@ -352,7 +366,8 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
                                     const std::function<void(std::ostream&)>& write_durations,
                                     const std::function<void(std::size_t, std::size_t)>& progress,
                                     const std::function<void()>& guard,
-                                    const SearchProgress& report) {
+                                    const SearchProgress& report,
+                                    const WriteLibraryTags& write_tags) {
     const auto python = backend_python(root, database);
     if (stops.size() < 2 || stops.back().tracks_after != 0 ||
         stops.size() > (std::numeric_limits<std::size_t>::max)() / (max_intermediate_tracks + 1)) {
@@ -433,6 +448,7 @@ std::vector<std::string> find_journey(const fs::path& root, const fs::path& data
         options.emplace_back(L"--duration-metadata");
         options.push_back(files.durations.native());
     }
+    append_tags_manifest(files, options, write_tags);
 
     const auto total = stops.size() - 1;
     BackendLog log(files.log);
@@ -562,15 +578,7 @@ std::vector<std::string> find_library_tracks(const SearchRequest& request,
     if (mode == LibraryDiscoveryMode::clusters) options.emplace_back(L"--library-clusters");
     else if (mode == LibraryDiscoveryMode::strange) options.emplace_back(L"--library-strange");
     else options.emplace_back(L"--library-albums");
-    if (mode == LibraryDiscoveryMode::albums && write_tags) {
-        std::ofstream manifest(files.tags, std::ios::binary);
-        if (!manifest) throw std::runtime_error("Could not write the list of library tags.");
-        write_tags(manifest);
-        manifest.close();
-        if (!manifest) throw std::runtime_error("Could not save the list of library tags.");
-        options.emplace_back(L"--tags-manifest");
-        options.push_back(files.tags.native());
-    }
+    if (mode == LibraryDiscoveryMode::albums) append_tags_manifest(files, options, write_tags);
     append_device_option(options, request.device);
     if (report) options.emplace_back(L"--report-search");
     if (limit != default_neighbor_count) {

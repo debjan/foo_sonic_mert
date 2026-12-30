@@ -94,6 +94,10 @@ It only accepts a bridge if the bridge genuinely helps:
 - The bridge's **worst single jump** must be at least **20% smaller** than jumping straight from start to finish. (No filler tracks that fail to smooth the transition!)
 - As soon as it finds a route whose worst jump is at or below your library's **comfort threshold**, it stops early and returns that shortest comfortable bridge.
 
+## Tag checks and caching
+
+Sonic Journey checks cached artist, title, album, album artist, and duration tags to detect repeated songs and apply duration limits. Tags are cached in the SQLite catalog (`track_tags`). Interactive journeys created from foobar2000 seed that cache from the media library's own tags first and only fall back to FFprobe for indexed tracks outside the media library (or when very few tracks lack cached tags). DJ Stretch and Sonic Radio reuse the same cache and fall back to FFprobe when a track has not been read yet.
+
 ## Multi-stop journeys and DJ Stretch
 
 If you select **three or more tracks** (for example, `Track A → Track B → Track C`), Sonic Journey plans each leg in order and stitches them together into one seamless playlist. Tracks and songs chosen for earlier legs are reserved so later legs do not repeat them.

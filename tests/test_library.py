@@ -7,7 +7,10 @@ import numpy as np
 
 from foo_sonic.audio import DIMENSIONS
 from foo_sonic.catalog import Track, open_catalog, save_results
-from foo_sonic.discovery import Recording, save_recordings, save_tag_manifest
+from foo_sonic.discovery import (
+    Recording, TAG_MANIFEST_MIN_MISSING, missing_tag_count, save_recordings, save_tag_manifest,
+    seed_tag_manifest,
+)
 from foo_sonic.foobar_bridge import main as bridge_main
 from foo_sonic.library import (
     group_summary, kmeans, one_per_cluster, plan_group_journey, similar_groups, strange_tracks,
@@ -79,6 +82,11 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.assertEqual({pick.path for pick in picks}, set(ideal_paths))
         self.assertEqual([pick.size for pick in picks], [5, 5, 5, 5])
         self.assertEqual(picks, one_per_cluster(database, 4, center=False))
+        progress = []
+        one_per_cluster(database, 4, center=False, report=progress.append)
+        self.assertTrue(progress[0].endswith("(0%)."))
+        self.assertTrue(progress[-1].startswith("Index scan 100%"))
+        self.assertTrue(any("Clustering" in message and "%" in message for message in progress[1:]))
 
     def test_strange_scores_rank_an_isolated_track_first(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -178,6 +186,113 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.assertEqual([match.album for match in matches], ["album b"])
         lines = playlist.read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(lines, ["#EXTM3U", str(b)])
+
+    def test_tag_manifest_seeding_respects_missing_tag_threshold(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "manifest-threshold.sqlite3"
+        few = save_tracks(database, folder, [
+            ("a", unit(1.0, 0.0, 0.0)), ("b", unit(0.9, 0.3, 0.0)),
+        ])
+        manifest = folder / "tags.txt"
+        manifest.write_text("".join(
+            f"Artist {index}\tSong {index}\tAlbum {index}\t\t\t180\t{path}\n"
+            for index, path in enumerate(few)
+        ), encoding="utf-8")
+        self.assertEqual(missing_tag_count(database), 2)
+        self.assertEqual(seed_tag_manifest(database, manifest), 0)
+        with open_catalog(database) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM track_tags").fetchone()[0], 0)
+
+        many = save_tracks(database, folder, [
+            (f"track{index}", unit(1.0, index * 0.01, 0.0))
+            for index in range(TAG_MANIFEST_MIN_MISSING + 1)
+        ])
+        paths = [*few, *many]
+        manifest.write_text("".join(
+            f"Artist {index}\tSong {index}\tAlbum {index}\t\t\t180\t{path}\n"
+            for index, path in enumerate(paths)
+        ), encoding="utf-8")
+        self.assertGreater(missing_tag_count(database), TAG_MANIFEST_MIN_MISSING)
+        self.assertEqual(seed_tag_manifest(database, manifest), len(paths))
+        self.assertEqual(seed_tag_manifest(database, manifest), 0)
+        self.assertEqual(save_tag_manifest(database, manifest), 0)
+        with open_catalog(database) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM track_tags").fetchone()[0], len(paths))
+
+    def _manifest_tracks(self, folder, database):
+        count = TAG_MANIFEST_MIN_MISSING + 1
+        files = save_tracks(database, folder, [
+            (f"track{index}", unit(np.cos(index * 0.02), np.sin(index * 0.02)))
+            for index in range(count)
+        ])
+        manifest = folder / "tags.txt"
+        manifest.write_text("".join(
+            f"Artist {index}\tSong {index}\tAlbum {index}\t\t\t180\t{path}\n"
+            for index, path in enumerate(files)
+        ), encoding="utf-8")
+        return files, manifest
+
+    def test_bridge_discovery_uses_media_library_tags(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "manifest-discovery.sqlite3"
+        files, manifest = self._manifest_tracks(folder, database)
+        playlist = folder / "discovery.m3u8"
+        with (patch("foo_sonic.discovery.decoder_binary", return_value="ffprobe"),
+              patch("foo_sonic.discovery.read_recording", side_effect=AssertionError("probed tags")),
+              patch("sys.argv", ["foo_sonic.foobar_bridge", "--discover",
+                                 "--tags-manifest", str(manifest),
+                                 str(database), str(files[0]), str(playlist),
+                                 str(folder / "discovery.log")])):
+            bridge_main()
+        lines = playlist.read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(lines[0], "#EXTM3U")
+        self.assertEqual(len(lines) - 1, 20)
+        self.assertTrue(set(lines[1:]).issubset({str(path) for path in files}))
+
+    def test_bridge_discovery_probes_tracks_missing_from_manifest(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "manifest-fallback.sqlite3"
+        files, manifest = self._manifest_tracks(folder, database)
+        manifest.write_text("".join(manifest.read_text(encoding="utf-8").splitlines(keepends=True)[:-1]),
+                            encoding="utf-8")
+        probed = []
+        missing = files[-1]
+
+        def probe(path, ffprobe):
+            probed.append(Path(path))
+            return Recording("Artist missing", "Song missing", "Album missing", duration=180)
+
+        playlist = folder / "fallback.m3u8"
+        with (patch("foo_sonic.discovery.decoder_binary", return_value="ffprobe"),
+              patch("foo_sonic.discovery.read_recording", side_effect=probe),
+              patch("sys.argv", ["foo_sonic.foobar_bridge", "--discover",
+                                 "--tags-manifest", str(manifest),
+                                 str(database), str(files[0]), str(playlist),
+                                 str(folder / "fallback.log")])):
+            bridge_main()
+        self.assertIn(missing, probed)
+        lines = playlist.read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(lines[0], "#EXTM3U")
+        self.assertGreater(len(lines), 1)
+
+    def test_bridge_journey_uses_media_library_tags(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        database = folder / "manifest-journey.sqlite3"
+        files, manifest = self._manifest_tracks(folder, database)
+        plan = folder / "journey.txt"
+        plan.write_text(f"1\t{files[0]}\n0\t{files[-1]}\n", encoding="utf-8")
+        playlist = folder / "journey.m3u8"
+        with (patch("foo_sonic.journey.audio_tags", side_effect=AssertionError("probed tags")),
+              patch("sys.argv", ["foo_sonic.foobar_bridge", "--journey-plan",
+                                 "--tags-manifest", str(manifest),
+                                 str(database), str(plan), str(playlist),
+                                 str(folder / "journey.log")])):
+            bridge_main()
+        lines = playlist.read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(lines[0], "#EXTM3U")
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(lines[1], str(files[0]))
+        self.assertEqual(lines[-1], str(files[-1]))
 
     def test_library_bridge_actions_write_playlists(self):
         folder = Path(self.enterContext(TemporaryDirectory()))

@@ -22,7 +22,8 @@ from foo_sonic.audio import (
     SilentTrack, verify_model, wave_batch,
 )
 from foo_sonic.catalog import (
-    Track, index, lookup, neighbors, open_catalog, require_model_pipeline, save_results,
+    Track, embedding_batches, index, lookup, neighbors, open_catalog, require_model_pipeline,
+    sample_embedding_rows, save_results,
 )
 
 
@@ -178,6 +179,35 @@ class CatalogueTests(unittest.TestCase):
             "Index scan 84% (21/25 candidates examined).",
             "Index scan 100% (25/25 candidates examined).",
         ])
+
+    def test_sample_embedding_rows_spreads_across_the_primary_key_range(self):
+        entries = [
+            (self.audio_file(f"sample {index}.wav"), unit_vector(index % 3).tobytes(), None)
+            for index in range(10)
+        ]
+        with open_catalog(self.database, write=True) as conn:
+            save_results(conn, entries)
+        with open_catalog(self.database) as conn:
+            self.assertEqual([row[0] for row in sample_embedding_rows(conn, 4)], [1, 4, 7, 10])
+            self.assertEqual(len(sample_embedding_rows(conn, 20)), 10)
+            self.assertEqual(sample_embedding_rows(conn, 0), [])
+
+    def test_embedding_batches_fast_count_reports_complete_scan_with_failed_rows(self):
+        entries = [
+            (self.audio_file(f"batch {index}.wav"), unit_vector(index).tobytes(), None)
+            for index in range(3)
+        ]
+        entries.append((self.audio_file("batch failed.wav"), None, "invalid audio"))
+        with open_catalog(self.database, write=True) as conn:
+            self.assertEqual(save_results(conn, entries), (3, 1, 0, 0))
+        progress = []
+        selection = "FROM tracks t WHERE t.embedding IS NOT NULL ORDER BY t.id"
+        with open_catalog(self.database) as conn, patch("foo_sonic.catalog.SEARCH_BATCH_SIZE", 2):
+            conn.execute("BEGIN")
+            batches = list(embedding_batches(conn, selection, report=progress.append, fast_count=True))
+        self.assertEqual(sum(len(batch) for batch in batches), 3)
+        self.assertEqual(progress[0], "Index scan 0% (0/4 candidates examined).")
+        self.assertEqual(progress[-1], "Index scan 100% (3/3 candidates examined).")
 
     def test_similarity_filter_ranks_only_allowed_paths_and_refills_unavailable_results(self):
         seed, excluded, missing, first, second, third, unindexed = [

@@ -6,6 +6,7 @@
 #include "dj_stretch.h"
 #include "index_dialog.h"
 #include "journey_dialog.h"
+#include "library_tags.h"
 #include "native_audio.h"
 #include "resource.h"
 #include "search.h"
@@ -21,7 +22,7 @@
 #include <string_view>
 #include <utility>
 
-DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.3", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
+DECLARE_COMPONENT_VERSION("Foo Sonic MERT", "1.2.4", "Find similar tracks, build sonic journeys, and connect playback with DJ Stretch.");
 VALIDATE_COMPONENT_FILENAME("foo_sonic_mert.dll");
 
 namespace {
@@ -648,9 +649,7 @@ public:
             filter_ = compile_similarity_filter(query);
             library_search_ = search_index_manager::get()->get_library_index();
         }
-        if (settings_.durations.active() && std::ranges::any_of(stops_, [&](const auto& stop) {
-                return settings_.auto_max.value_or(stop.tracks_after) > 0;
-            })) {
+        if (request_.discovery || !stops_.empty()) {
             library_manager::get()->get_all_items(library_items_);
         }
     }
@@ -672,8 +671,16 @@ public:
                     return count;
                 };
             }
+            sonic::WriteLibraryTags write_tags;
+            if (request_.discovery || !stops_.empty()) {
+                write_tags = [&](std::ostream& output) {
+                    status.set_item("Reading tags from the media library");
+                    sonic::write_library_tags(output, library_items_, abort,
+                        [&](std::size_t index, std::size_t total) { status.set_progress(index, total); });
+                };
+            }
             const auto results = stops_.empty() ? sonic::find_neighbors(request_, check_abort,
-                    [&](const std::string& message) { log_search(message.c_str()); }, candidates)
+                    [&](const std::string& message) { log_search(message.c_str()); }, candidates, write_tags)
                 : sonic::find_journey(request_.root, request_.database, stops_, settings_,
                     [&](std::ostream& output) { write_durations(output, status, abort); },
                     [&](size_t completed, size_t total) {
@@ -683,7 +690,7 @@ public:
                             " of " + std::to_string(total);
                         status.set_item(label.c_str());
                     }
-                }, check_abort);
+                }, check_abort, {}, write_tags);
             if (!stops_.empty()) status.set_item("Checking the tracks before creating the playlist");
             const bool stretch_playlist = settings_.allow_repeated_stops && !settings_.auto_max;
             std::size_t next_stop = 0, stop = 0;
@@ -784,7 +791,6 @@ private:
             if (path.empty() || path.find_first_of("\t\r\n") != std::string_view::npos) continue;
             output << seconds << '\t' << path << '\n';
         }
-        library_items_.remove_all();
     }
 
     sonic::SearchRequest request_;
@@ -799,6 +805,20 @@ private:
     std::size_t skipped_intermediates_ = 0;
     std::string error_;
 };
+
+void update_progress_from_message(threaded_process_status& status, const std::string& message) {
+    const auto percent_sign = message.find('%');
+    if (percent_sign == std::string::npos || percent_sign == 0) return;
+    std::size_t begin = percent_sign;
+    while (begin > 0 && message[begin - 1] >= '0' && message[begin - 1] <= '9') --begin;
+    if (begin == percent_sign) return;
+    unsigned percent = 0;
+    for (std::size_t index = begin; index < percent_sign; ++index) {
+        percent = percent * 10 + static_cast<unsigned>(message[index] - '0');
+        if (percent > 100) return;
+    }
+    status.set_progress(percent, 100);
+}
 
 class LibraryDiscoverySearch : public threaded_process_callback {
 public:
@@ -819,43 +839,15 @@ public:
             if (mode_ == sonic::LibraryDiscoveryMode::albums) {
                 write_tags = [&](std::ostream& output) {
                     status.set_item("Reading tags from the media library");
-                    const auto total = library_items_.get_count();
-                    pfc::string8 native;
-                    const auto field = [](const file_info& info, const char* name) {
-                        const char* value = info.meta_get(name, 0);
-                        std::string text = value ? value : "";
-                        std::replace_if(text.begin(), text.end(), [](char c) {
-                            return c == '\t' || c == '\r' || c == '\n';
-                        }, ' ');
-                        return text;
-                    };
-                    for (t_size index = 0; index < total; ++index) {
-                        abort.check();
-                        if (index % 2048 == 0 && total) status.set_progress(index, total);
-                        const auto& track = library_items_[index];
-                        if (track->get_subsong_index() != 0) continue;
-                        metadb_info_container::ptr container;
-                        if (!track->get_info_ref(container)) continue;
-                        if (!filesystem::g_get_native_path(track->get_path(), native, abort)) continue;
-                        const std::string_view path(native.c_str());
-                        if (path.empty() || path.find_first_of("\t\r\n") != std::string_view::npos) continue;
-                        const auto& info = container->info();
-                        auto recording_id = field(info, "MUSICBRAINZ_TRACKID");
-                        if (recording_id.empty()) recording_id = field(info, "MUSICBRAINZ_RECORDINGID");
-                        const double seconds = info.get_length();
-                        output << field(info, "ARTIST") << '\t' << field(info, "TITLE") << '\t'
-                               << field(info, "ALBUM") << '\t' << field(info, "ALBUM ARTIST") << '\t'
-                               << recording_id << '\t';
-                        if (seconds > 0 && std::isfinite(seconds)) output << seconds;
-                        output << '\t' << path << '\n';
-                    }
-                    status.set_progress(1, 1);
+                    sonic::write_library_tags(output, library_items_, abort,
+                        [&](std::size_t index, std::size_t total) { status.set_progress(index, total); });
                 };
             }
             const auto results = sonic::find_library_tracks(request_, mode_, source_, limit_, check_abort,
                 [&](const std::string& message) {
                     console::print("Foo Sonic MERT Discovery: ", message.c_str());
                     status.set_item(message.c_str());
+                    update_progress_from_message(status, message);
                 }, write_tags);
             for (const auto& filename : results) {
                 abort.check();

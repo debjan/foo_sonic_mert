@@ -131,7 +131,8 @@ bool is_local_audio_file(const std::filesystem::path& path, std::error_code& err
 std::vector<std::string> find_neighbors(const SearchRequest& request,
                                         const std::function<void()>& guard,
                                         const SearchProgress& report = {},
-                                        const WriteLibraryPaths& write_candidates = {});
+                                        const WriteLibraryPaths& write_candidates = {},
+                                        const WriteLibraryTags& write_tags = {});
 std::vector<std::string> find_journey(const std::filesystem::path& root,
                                     const std::filesystem::path& database,
                                     const std::vector<JourneyStop>& stops,
@@ -139,7 +140,8 @@ std::vector<std::string> find_journey(const std::filesystem::path& root,
                                     const std::function<void(std::ostream&)>& write_durations,
                                     const std::function<void(std::size_t, std::size_t)>& progress,
                                     const std::function<void()>& guard,
-                                    const SearchProgress& report = {});
+                                    const SearchProgress& report = {},
+                                    const WriteLibraryTags& write_tags = {});
 std::optional<std::string> find_radio_next(const std::filesystem::path& root,
                                            const std::filesystem::path& database,
                                            const std::filesystem::path& seed,

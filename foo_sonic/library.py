@@ -13,7 +13,7 @@ import numpy as np
 from .audio import DIMENSIONS, decoder_binary
 from .catalog import (
     CALIBRATION_SAMPLES, cached_boundary_ids, embedding_batches, has_boundary_cache, lookup, lookup_tags,
-    open_catalog, path_key,
+    open_catalog, path_key, sample_embedding_rows,
 )
 from .discovery import (
     Recording, RecordingReader, recording_from_row, recording_from_tags, save_recordings, song_key,
@@ -111,42 +111,47 @@ def _top_k_mean(similarities: np.ndarray, neighbors: int) -> np.ndarray:
     return sums / np.maximum(counts, 1)
 
 
-def kmeans(vectors: np.ndarray, count: int, *, max_iter: int = 30, tolerance: float = 1e-4):
+def kmeans(vectors: np.ndarray, count: int, *, max_iter: int = 30, tolerance: float = 1e-4,
+           report=None):
     """Deterministic spherical k-means with farthest-first seeding."""
     points = _normalize_rows(vectors)
     if len(points) == 0 or count <= 0:
         return np.empty((0, points.shape[1]), dtype=np.float32), np.empty(0, dtype=np.int64)
     cluster_count = min(count, len(points))
     mean = points.mean(axis=0, dtype=np.float64)
-    distances = np.sum((points.astype(np.float64) - mean) ** 2, axis=1)
+    mean_norm = float(mean @ mean)
+    distances = np.einsum("ij,ij->i", points, points, dtype=np.float64) - 2.0 * (points @ mean) + mean_norm
     first = int(np.argmax(distances))
     centers = [points[first]]
-    nearest = np.sum((points - points[first]) ** 2, axis=1)
+    nearest = 2.0 - 2.0 * (points @ points[first])
     for _ in range(1, cluster_count):
         index = int(np.argmax(nearest))
         if float(nearest[index]) <= 1e-12:
             break
         centers.append(points[index])
-        distance = np.sum((points - points[index]) ** 2, axis=1)
+        distance = 2.0 - 2.0 * (points @ points[index])
         nearest = np.minimum(nearest, distance)
     center_matrix = _normalize_rows(np.stack(centers))
     if len(center_matrix) == 1:
         return center_matrix, np.zeros(len(points), dtype=np.int64)
     labels = np.full(len(points), -1, dtype=np.int64)
-    for _ in range(max(1, max_iter)):
+    passes = max(1, max_iter)
+    indices = np.arange(len(points))
+    for pass_index in range(1, passes + 1):
         similarities = points @ center_matrix.T
         new_labels = np.argmax(similarities, axis=1)
         counts = np.bincount(new_labels, minlength=len(center_matrix))
         for empty in np.flatnonzero(counts == 0):
-            assigned = similarities[np.arange(len(points)), new_labels]
+            assigned = similarities[indices, new_labels]
             for candidate in np.argsort(assigned):
                 if counts[new_labels[candidate]] > 1:
                     counts[new_labels[candidate]] -= 1
                     new_labels[candidate] = empty
                     counts[empty] = 1
                     break
-        sums = np.zeros_like(center_matrix, dtype=np.float64)
-        np.add.at(sums, new_labels, points)
+        membership = np.zeros((len(center_matrix), len(points)), dtype=np.float32)
+        membership[new_labels, indices] = 1.0
+        sums = membership @ points
         norms = np.linalg.norm(sums, axis=1, keepdims=True)
         updated = np.where(norms > 1e-9, sums / np.where(norms > 1e-9, norms, 1.0), center_matrix)
         updated = updated.astype(np.float32)
@@ -154,7 +159,15 @@ def kmeans(vectors: np.ndarray, count: int, *, max_iter: int = 30, tolerance: fl
         converged = np.array_equal(new_labels, labels) or shift <= tolerance
         labels, center_matrix = new_labels, updated
         if converged:
+            if report is not None:
+                report(f"Clustering completed after {pass_index} passes (100%).")
             break
+        if report is not None:
+            report(f"Clustering pass {pass_index}/{passes} "
+                   f"({pass_index * 100 // passes}%).")
+    else:
+        if report is not None:
+            report(f"Clustering completed after {passes} passes (100%).")
     return center_matrix, labels
 
 
@@ -183,14 +196,9 @@ def _catalog_mean(conn: sqlite3.Connection, center: bool) -> np.ndarray | None:
 
 
 def _embedding_sample(conn: sqlite3.Connection, limit: int) -> tuple[np.ndarray, np.ndarray]:
-    total, = conn.execute("SELECT count(*) FROM tracks WHERE embedding IS NOT NULL").fetchone()
-    if total == 0:
+    rows = sample_embedding_rows(conn, limit)
+    if not rows:
         return np.empty(0, dtype=np.int64), np.empty((0, DIMENSIONS), dtype=np.float32)
-    stride = max(1, (total + limit - 1) // limit)
-    rows = conn.execute(
-        "SELECT id, embedding FROM tracks WHERE embedding IS NOT NULL AND id % ? = 0 "
-        "ORDER BY id LIMIT ?", (stride, limit),
-    ).fetchall()
     ids = np.fromiter((row[0] for row in rows), dtype=np.int64, count=len(rows))
     matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(-1, DIMENSIONS)
     return ids, matrix
@@ -224,8 +232,8 @@ def one_per_cluster(database: Path, count: int = DEFAULT_CLUSTERS, *,
         else:
             matrix = _normalize_rows(matrix)
         if report is not None:
-            report(f"Clustering {len(ids)} sampled tracks into up to {count} sound clusters.")
-        centers, _ = kmeans(matrix, count)
+            report(f"Clustering {len(ids)} sampled tracks into up to {count} sound clusters (0%).")
+        centers, _ = kmeans(matrix, count, report=report)
         cluster_count = len(centers)
         if cluster_count == 0:
             return []
@@ -233,7 +241,7 @@ def one_per_cluster(database: Path, count: int = DEFAULT_CLUSTERS, *,
         best_paths: list[Path | None] = [None] * cluster_count
         sizes = np.zeros(cluster_count, dtype=np.int64)
         selection = "FROM tracks t WHERE t.embedding IS NOT NULL ORDER BY t.id"
-        for rows in embedding_batches(conn, selection, report=report):
+        for rows in embedding_batches(conn, selection, report=report, fast_count=True):
             batch_ids = np.fromiter((row[0] for row in rows), dtype=np.int64, count=len(rows))
             batch_matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(-1, DIMENSIONS)
             if mean is not None:
@@ -291,9 +299,9 @@ def strange_tracks(database: Path, limit: int = DEFAULT_STRANGE_TRACKS, *,
         top_ids = np.empty(0, dtype=np.int64)
         top_scores = np.empty(0, dtype=np.float64)
         if report is not None:
-            report(f"Comparing the library against {len(ref_ids)} reference tracks.")
+            report(f"Comparing the library against {len(ref_ids)} reference tracks (0%).")
         selection = "FROM tracks t WHERE t.embedding IS NOT NULL ORDER BY t.id"
-        for rows in embedding_batches(conn, selection, report=report):
+        for rows in embedding_batches(conn, selection, report=report, fast_count=True):
             batch_ids = np.fromiter((row[0] for row in rows), dtype=np.int64, count=len(rows))
             batch_matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(-1, DIMENSIONS)
             if mean is not None:
@@ -346,7 +354,7 @@ def _probe_missing_tags(database: Path, *, probe: bool, report=None) -> None:
     try:
         with ThreadPoolExecutor(max_workers=TAG_PROBE_WORKERS) as workers:
             if report is not None:
-                report(f"Reading library tags: 0/{total} tracks checked.")
+                report(f"Reading library tags: 0/{total} tracks checked (0%).")
             for offset in range(0, total, TAG_PROBE_BATCH):
                 batch = [Path(row[0]) for row in missing[offset:offset + TAG_PROBE_BATCH]]
                 list(workers.map(reader, batch))
@@ -355,7 +363,8 @@ def _probe_missing_tags(database: Path, *, probe: bool, report=None) -> None:
                     save_recordings(database, pending)
                     pending.clear()
                 if report is not None:
-                    report(f"Reading library tags: {processed}/{total} tracks checked.")
+                    percent = processed * 100 // total
+                    report(f"Reading library tags: {processed}/{total} tracks checked ({percent}%).")
     finally:
         reader.close()
         if pending:

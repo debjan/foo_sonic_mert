@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import batched, islice
 import json
 from math import isfinite, isqrt
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -37,6 +38,7 @@ DUPLICATE_DURATION = 2
 EXTRA_CANDIDATES = 12
 DIVERSITY_WEIGHT = 0.5
 AUTO_COMFORT_DISTANCE = 0.065
+TAG_MANIFEST_MIN_MISSING = 32
 # Calibration factors chosen so a typical 0.05 nearest-neighbour distance reproduces the defaults.
 DUPLICATE_NN_SCALE = 0.2
 UNTAGGED_DUPLICATE_NN_SCALE = 0.01
@@ -72,6 +74,8 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 
 def tag_key(value: str) -> str:
+    if value.isascii():
+        return " ".join(value.split()).casefold()
     return unicodedata.normalize("NFKC", " ".join(value.split())).casefold()
 
 
@@ -298,6 +302,35 @@ def save_recordings(database: Path, pending: dict) -> None:
         pass
 
 
+def missing_tag_count(database: Path) -> int | None:
+    """Count indexed tracks without a fresh cached tag row, or None if unreadable."""
+    try:
+        with open_catalog(database, create=False, timeout=1.0) as conn:
+            if not has_tag_cache(conn):
+                query = "SELECT count(*) FROM tracks WHERE embedding IS NOT NULL"
+            else:
+                query = """
+                    SELECT count(*) FROM tracks t
+                    WHERE t.embedding IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM track_tags g
+                        WHERE g.path_key = t.path_key AND g.mtime_ns = t.mtime_ns
+                          AND g.size = t.size
+                    )
+                """
+            count, = conn.execute(query).fetchone()
+            return int(count)
+    except (sqlite3.Error, ValueError, OSError):
+        return None
+
+
+def seed_tag_manifest(database: Path, manifest: Path) -> int:
+    """Seed the tag cache unless only a few indexed tracks lack cached tags."""
+    missing = missing_tag_count(database)
+    if missing is not None and missing <= TAG_MANIFEST_MIN_MISSING:
+        return 0
+    return save_tag_manifest(database, manifest)
+
+
 def save_tag_manifest(database: Path, manifest: Path) -> int:
     """Seed the tag cache from a foobar2000 media-library tag manifest.
 
@@ -318,6 +351,16 @@ def save_tag_manifest(database: Path, manifest: Path) -> int:
                     duration REAL
                 ) WITHOUT ROWID
             """)
+            normalized = {}
+
+            def cached_key(value):
+                try:
+                    return normalized[value]
+                except KeyError:
+                    key = tag_key(value)
+                    normalized[value] = key
+                    return key
+
             batch = []
             with manifest.open(encoding="utf-8", errors="replace") as stream:
                 for line in stream:
@@ -325,8 +368,7 @@ def save_tag_manifest(database: Path, manifest: Path) -> int:
                     if len(parts) != 7:
                         continue
                     artist, title, album, album_artist, recording_id, duration_text, filename = parts
-                    path = Path(filename)
-                    if not path.is_absolute():
+                    if not os.path.isabs(filename):
                         continue
                     try:
                         parsed_id = str(UUID(recording_id)) if recording_id else None
@@ -339,8 +381,9 @@ def save_tag_manifest(database: Path, manifest: Path) -> int:
                     if duration is not None and (not isfinite(duration) or duration <= 0):
                         duration = None
                     batch.append((
-                        path_key(path), tag_key(artist), tag_key(title), tag_key(album),
-                        tag_key(album_artist), parsed_id, duration,
+                        os.path.normcase(os.path.abspath(filename)),
+                        cached_key(artist), cached_key(title), cached_key(album),
+                        cached_key(album_artist), parsed_id, duration,
                     ))
                     if len(batch) >= 4096:
                         conn.executemany(
