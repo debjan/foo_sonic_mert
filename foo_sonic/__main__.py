@@ -21,6 +21,10 @@ from .discovery import (
     MAX_TRACK_LIMIT, TRACK_LIMIT, catalog_mean, save_recordings, select_discovery, shortlist_depth,
     stratified_shortlist,
 )
+from .library import (
+    DEFAULT_CLUSTERS, DEFAULT_STRANGE_NEIGHBORS, DEFAULT_STRANGE_REFERENCE, DEFAULT_STRANGE_TRACKS, group_discovery,
+    one_per_cluster, plan_group_journey, strange_tracks,
+)
 from .ranking import DEFAULT_DIVERSITY_WEIGHT, RANKINGS, rank_multiseed
 
 
@@ -61,6 +65,40 @@ def parser() -> argparse.ArgumentParser:
                         help="dislike cosine veto threshold for --ranking multi-seed (default: calibrated)")
     search.add_argument("--json", action="store_true", help="emit JSON rather than text")
     search.add_argument("--m3u8", type=Path, help="create a playlist for foobar2000")
+    clusters = commands.add_parser("clusters", help="pick one representative track from each sound cluster")
+    clusters.add_argument("--count", type=int, choices=range(1, 201), default=DEFAULT_CLUSTERS,
+                          metavar="N", help=f"number of sound clusters (default: {DEFAULT_CLUSTERS})")
+    clusters.add_argument("--samples", type=int, default=20_000,
+                          help="maximum tracks used to fit the clusters")
+    clusters.add_argument("--json", action="store_true", help="emit JSON rather than text")
+    clusters.add_argument("--m3u8", type=Path, help="create a playlist for foobar2000")
+    strange = commands.add_parser("strange", help="rank the least typical tracks in the library")
+    strange.add_argument("--limit", type=int, choices=range(1, MAX_TRACK_LIMIT + 1),
+                         default=DEFAULT_STRANGE_TRACKS, metavar="N",
+                         help=f"number of tracks to show (default: {DEFAULT_STRANGE_TRACKS})")
+    strange.add_argument("--reference", type=int, default=DEFAULT_STRANGE_REFERENCE,
+                         help="number of reference tracks used to measure typicality")
+    strange.add_argument("--neighbors", type=int, default=DEFAULT_STRANGE_NEIGHBORS,
+                         help="nearest neighbors averaged for each track")
+    strange.add_argument("--json", action="store_true", help="emit JSON rather than text")
+    strange.add_argument("--m3u8", type=Path, help="create a playlist for foobar2000")
+    albums = commands.add_parser("albums", help="find albums or artists similar to a source track")
+    albums.add_argument("source", type=Path)
+    albums.add_argument("--group", choices=("album", "artist"), default="album",
+                        help="rank albums (default) or artists")
+    albums.add_argument("--limit", type=int, choices=range(1, MAX_TRACK_LIMIT + 1), default=TRACK_LIMIT,
+                        metavar="N")
+    albums.add_argument("--cached-tags-only", action="store_true",
+                        help="do not probe missing tags with FFprobe")
+    albums.add_argument("--json", action="store_true", help="emit JSON rather than text")
+    albums.add_argument("--m3u8", type=Path, help="create a playlist for foobar2000")
+    bridge = commands.add_parser("bridge", help="plan a bridge between two groups of tracks")
+    bridge.add_argument("--from", dest="source", type=Path, nargs="+", required=True, metavar="TRACK")
+    bridge.add_argument("--to", dest="destination", type=Path, nargs="+", required=True, metavar="TRACK")
+    bridge.add_argument("--count", type=int, choices=range(0, 21), default=9, metavar="N",
+                        help="number of intermediate bridge tracks (default: 9)")
+    bridge.add_argument("--json", action="store_true", help="emit JSON rather than text")
+    bridge.add_argument("--m3u8", type=Path, help="create a playlist for foobar2000")
     return cli
 
 
@@ -195,6 +233,65 @@ def search_catalog(args: argparse.Namespace) -> None:
             log("No indexed neighbors found.")
 
 
+def cluster_catalog(args: argparse.Namespace) -> None:
+    picks = one_per_cluster(args.db, args.count, samples=args.samples)
+    if args.m3u8:
+        write_playlist(args.m3u8, (pick.path for pick in picks))
+    if args.json:
+        print(json.dumps([asdict(pick) for pick in picks], ensure_ascii=False))
+    else:
+        for rank, pick in enumerate(picks, start=1):
+            print(f"{rank:2d}. {pick.similarity:.4f}  [{pick.size:5d} tracks]  {pick.path}")
+        if not picks:
+            log("No sound clusters found.")
+
+
+def strange_catalog(args: argparse.Namespace) -> None:
+    matches = strange_tracks(args.db, args.limit, reference=args.reference, neighbors=args.neighbors)
+    if args.m3u8:
+        write_playlist(args.m3u8, (match.path for match in matches))
+    if args.json:
+        print(json.dumps([asdict(match) for match in matches], ensure_ascii=False))
+    else:
+        for rank, match in enumerate(matches, start=1):
+            print(f"{rank:2d}. {match.strangeness:.4f}  {match.path}")
+        if not matches:
+            log("No strange tracks found.")
+
+
+def album_catalog(args: argparse.Namespace) -> None:
+    source, matches = group_discovery(
+        args.db, args.source, args.limit, group_by=args.group,
+        probe_missing=not args.cached_tags_only,
+    )
+    if args.m3u8:
+        write_playlist(args.m3u8, (match.path for match in matches))
+    if args.json:
+        print(json.dumps({"source": asdict(source), "matches": [asdict(match) for match in matches]},
+                         ensure_ascii=False))
+    else:
+        noun = "Album" if args.group == "album" else "Artist"
+        cohesion = "n/a" if source.cohesion is None else f"{source.cohesion:.4f}"
+        print(f"Source {noun}: {source.artist} - {source.album} ({source.tracks} tracks, cohesion {cohesion})")
+        for rank, match in enumerate(matches, start=1):
+            cohesion = "n/a" if match.cohesion is None else f"{match.cohesion:.4f}"
+            print(f"{rank:2d}. {match.score:.4f}  {match.artist} - {match.album} "
+                  f"({match.tracks} tracks, cohesion {cohesion})  {match.path}")
+        if not matches:
+            log("No similar albums or artists found.")
+
+
+def bridge_catalog(args: argparse.Namespace) -> None:
+    tracks = plan_group_journey(args.db, args.source, args.destination, args.count)
+    if args.m3u8:
+        write_playlist(args.m3u8, map(str, tracks))
+    if args.json:
+        print(json.dumps([str(path) for path in tracks], ensure_ascii=False))
+    else:
+        for rank, path in enumerate(tracks, start=1):
+            print(f"{rank:2d}. {path}")
+
+
 def main() -> int:
     args = parser().parse_args()
     try:
@@ -235,6 +332,14 @@ def main() -> int:
             print(json.dumps(asdict(stats)))
         elif args.command == "similar":
             search_catalog(args)
+        elif args.command == "clusters":
+            cluster_catalog(args)
+        elif args.command == "strange":
+            strange_catalog(args)
+        elif args.command == "albums":
+            album_catalog(args)
+        elif args.command == "bridge":
+            bridge_catalog(args)
     except KeyboardInterrupt:
         log("Interrupted. Committed batches are available on the next run.")
         return 130

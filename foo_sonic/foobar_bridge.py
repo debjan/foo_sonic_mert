@@ -271,6 +271,9 @@ def main() -> None:
     action.add_argument("--journey", type=Path, metavar="DESTINATION")
     action.add_argument("--journey-plan", action="store_true")
     action.add_argument("--radio-next", action="store_true")
+    action.add_argument("--library-clusters", action="store_true")
+    action.add_argument("--library-strange", action="store_true")
+    action.add_argument("--library-albums", action="store_true")
     action.add_argument("--discover", action="store_true")
     parser.add_argument("--seeds", action="store_true",
                         help="read a '+'/'-' seed manifest instead of a single seed audio file")
@@ -311,12 +314,15 @@ def main() -> None:
         parser.error("--include-unindexed requires --index-status")
     if args.boundaries and not args.index:
         parser.error("--boundaries requires --index")
+    library_modes = args.library_clusters or args.library_strange or args.library_albums
     if args.seeds and not (args.journey is None and not args.journey_plan and not args.radio_next
+                           and not library_modes
                            and not args.index and not args.index_status and not args.backfill_boundaries
                            and not args.retry_failed and not args.preview_cleanup
                            and not args.apply_cleanup):
         parser.error("--seeds requires a similarity or discovery search")
     if args.ranking is not None and not (args.journey is None and not args.journey_plan and not args.radio_next
+                                         and not library_modes
                                          and not args.index and not args.index_status
                                          and not args.backfill_boundaries and not args.retry_failed
                                          and not args.preview_cleanup and not args.apply_cleanup):
@@ -367,6 +373,23 @@ def main() -> None:
                                            report=report, no_boundaries=args.no_boundaries,
                                            boundary_weight=args.boundary_weight, device=args.device)
                         tracks = [] if track is None else [track]
+                    elif args.library_clusters or args.library_strange or args.library_albums:
+                        from .discovery import MAX_TRACK_LIMIT, TRACK_LIMIT
+                        from .library import group_discovery, one_per_cluster, strange_tracks
+
+                        limit = TRACK_LIMIT if args.limit is None else args.limit
+                        if not 1 <= limit <= MAX_TRACK_LIMIT:
+                            raise ValueError(f"The number of results must be between 1 and {MAX_TRACK_LIMIT}.")
+                        if args.library_clusters:
+                            tracks = [pick.path for pick in one_per_cluster(
+                                args.database, limit, report=report)]
+                        elif args.library_strange:
+                            tracks = [match.path for match in strange_tracks(
+                                args.database, limit, report=report)]
+                        else:
+                            _, matches = group_discovery(
+                                args.database, args.input, limit, group_by="album", report=report)
+                            tracks = [match.path for match in matches]
                     elif args.journey:
                         from .journey import find_journey
 

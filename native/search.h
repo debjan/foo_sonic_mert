@@ -16,6 +16,7 @@ inline constexpr unsigned max_neighbor_count = 100;
 inline constexpr unsigned default_index_workers = 4;
 
 enum class SearchRanking { rocchio, multi_seed };
+enum class LibraryDiscoveryMode { clusters, strange, albums };
 
 struct SearchRequest {
     std::filesystem::path root;
@@ -144,6 +145,12 @@ std::optional<std::string> find_radio_next(const std::filesystem::path& root,
                                            const JourneyOptions& settings,
                                            const std::function<void()>& guard,
                                            const SearchProgress& report = {});
+std::vector<std::string> find_library_tracks(const SearchRequest& request,
+                                             LibraryDiscoveryMode mode,
+                                             const std::filesystem::path& source,
+                                             unsigned limit,
+                                             const std::function<void()>& guard,
+                                             const SearchProgress& report = {});
 IndexSummary index_library(const std::filesystem::path& root, const std::filesystem::path& database, unsigned workers,
                            const WriteLibraryPaths& write_paths, const IndexProgress& progress,
                            const std::function<void()>& guard, bool create_index = false,

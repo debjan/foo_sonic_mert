@@ -106,3 +106,12 @@ When your catalog has at least **64 embedded tracks**, Discovery samples up to *
 ## What happens when a filter limits the pool?
 
 In a normal full-library search, Discovery only picks tracks that pass the artist and album caps. When you restrict the search using a **Similarity filter** (say, a single playlist or folder), capped tracks are not thrown away-they are held in a **reserve list** and used at the end *only if* needed to reach the number of tracks you asked for.
+
+## Library-level discovery modes
+
+The same cached fingerprints and tags also power whole-library modes that do not need a seed track:
+
+- **One from each sound cluster** (`Library -> Foo Sonic MERT -> One from each sound cluster`, or `clusters` on the CLI) fits deterministic spherical k-means to a bounded sample of up to 20,000 centered fingerprints, then scans the full catalog and picks the accessible track closest to each cluster centroid. It creates one playlist covering every major sound in the collection; the number of clusters uses the configured **Similar tracks per search** count.
+- **Strangest tracks** (`Library -> Foo Sonic MERT -> Strangest tracks`, or `strange`) measures each track's typicality as its mean similarity to its five nearest neighbors in a deterministic reference sample of up to 2,048 tracks, excluding the track itself. Tracks with the lowest typicality are the most isolated or unusual sounds in the library.
+- **Albums and artists** (right-click a single track -> **Albums like this one**, or `albums --group album|artist`) group centered track vectors into album or artist centroids. Each group gets a **cohesion** score (mean pairwise similarity of its centered tracks; single-track groups have no cohesion), groups are ranked by centroid similarity to the source track's group, and the playlist uses each matched group's most representative track. Missing tags are read once with FFprobe and cached in `track_tags`.
+- **Group bridges** (`bridge --from ... --to ...`) generalize Sonic Journey to groups of tracks such as artists, albums, or playlists: the start and end are the groups' centroids, intermediate tracks follow the same centered stepping-stone planner and boundary matching as a normal journey, and the result starts and ends with each group's most representative track.

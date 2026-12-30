@@ -37,6 +37,8 @@ constexpr GUID boundary_vectors_setting_id = {0x5f4b2c1d, 0x8a17, 0x4d3e, {0x9b,
 constexpr GUID track_counts_action_id = {0xa0e1ebfe, 0x5497, 0x4ce5, {0x95, 0xf6, 0xe4, 0x08, 0x44, 0xcb, 0xc9, 0x56}};
 constexpr GUID neighbor_count_id = {0xf8cd559c, 0xe283, 0x4b8a, {0xa6, 0x02, 0x3a, 0xcb, 0x3a, 0xa1, 0x89, 0x6a}};
 constexpr GUID index_status_action_id = {0xe2ffdb35, 0x0c23, 0x4aa3, {0xbd, 0xc1, 0xbf, 0x36, 0x7c, 0x23, 0xeb, 0x04}};
+constexpr GUID library_clusters_action_id = {0x062075ac, 0xac5c, 0x4410, {0x84, 0x4c, 0xd0, 0x50, 0xbd, 0xbf, 0xa8, 0xeb}};
+constexpr GUID library_strange_action_id = {0x064bae24, 0xe4cf, 0x43c4, {0xb4, 0xab, 0xaa, 0x51, 0xd6, 0xc8, 0xb2, 0x00}};
 constexpr GUID group_id = {0x36d0de6b, 0x0fd4, 0x466d, {0x9a, 0xf5, 0x5a, 0x08, 0x5c, 0x84, 0x41, 0xbf}};
 constexpr GUID neighbor_menu_id = {0xb46392c7, 0x8df8, 0x4893, {0xb6, 0x1a, 0xb6, 0x74, 0x40, 0x47, 0x99, 0x14}};
 constexpr GUID neighbor_choice_id = {0xb1b9e504, 0x0df7, 0x4d13, {0xae, 0xc0, 0xa7, 0xf5, 0xba, 0x8c, 0x8c, 0x85}};
@@ -44,6 +46,7 @@ constexpr GUID action_id = {0xeba225f4, 0xf95e, 0x4e65, {0x80, 0x80, 0x6d, 0x8a,
 constexpr GUID rocchio_action_id = {0x9e2f5b71, 0x3c48, 0x4a6d, {0xa2, 0x7b, 0x91, 0x5e, 0x4c, 0xd8, 0x63, 0x1f}};
 constexpr GUID journey_action_id = {0xeba6ed9f, 0xc3e9, 0x456b, {0x85, 0xb0, 0x5b, 0xb1, 0xfc, 0x46, 0x6c, 0x0e}};
 constexpr GUID discovery_action_id = {0x4064bde2, 0x3be0, 0x4820, {0xb4, 0x75, 0xb3, 0x42, 0x2f, 0x22, 0xfe, 0xe9}};
+constexpr GUID albums_action_id = {0x5741c9f4, 0xdfca, 0x4b1a, {0xba, 0xda, 0x9c, 0x76, 0xbc, 0xf4, 0xb5, 0x70}};
 constexpr GUID similarity_filter_action_id = {0x157d7801, 0x7ace, 0x425d, {0x83, 0x99, 0x20, 0xb1, 0xf5, 0x03, 0x65, 0xbf}};
 constexpr GUID similarity_filter_id = {0x03e6a767, 0x779e, 0x40d2, {0x93, 0xa8, 0xc8, 0x8e, 0x21, 0xcb, 0xac, 0x52}};
 constexpr GUID selection_index_action_id = {0x2c74c344, 0x2289, 0x484f, {0x9b, 0x88, 0x93, 0x04, 0xa2, 0x19, 0x4e, 0x2a}};
@@ -797,19 +800,79 @@ private:
     std::string error_;
 };
 
+class LibraryDiscoverySearch : public threaded_process_callback {
+public:
+    LibraryDiscoverySearch(sonic::SearchRequest request, sonic::LibraryDiscoveryMode mode,
+                           std::filesystem::path source, unsigned limit, std::string display_name)
+        : request_(std::move(request)), mode_(mode), source_(std::move(source)), limit_(limit),
+          display_name_(std::move(display_name)) {}
+
+    void run(threaded_process_status& status, abort_callback& abort) override {
+        status.set_item(display_name_.c_str());
+        try {
+            const auto check_abort = [&] { abort.check(); };
+            const auto results = sonic::find_library_tracks(request_, mode_, source_, limit_, check_abort,
+                [&](const std::string& message) {
+                    console::print("Foo Sonic MERT Discovery: ", message.c_str());
+                    status.set_item(message.c_str());
+                });
+            for (const auto& filename : results) {
+                abort.check();
+                std::error_code error;
+                if (!sonic::is_local_audio_file(sonic::utf8_path(filename), error)) continue;
+                pfc::string8 canonical;
+                filesystem::g_get_canonical_path(filename.c_str(), canonical);
+                handles_.add_item(metadb::get()->handle_create(canonical.c_str(), 0));
+            }
+        } catch (const exception_aborted&) {
+            throw;
+        } catch (const std::exception& error) {
+            error_ = error.what();
+        }
+    }
+
+    void on_done(ctx_t, bool aborted) override {
+        task_active = false;
+        if (aborted) return;
+        if (!error_.empty()) {
+            show_error(error_.c_str());
+            return;
+        }
+        if (handles_.get_count() == 0) {
+            show_error("No accessible tracks were found for this library discovery mode.");
+            return;
+        }
+        try {
+            create_result_playlist(display_name_, handles_);
+        } catch (const std::exception& error) {
+            show_error(error.what());
+        }
+    }
+
+private:
+    sonic::SearchRequest request_;
+    sonic::LibraryDiscoveryMode mode_;
+    std::filesystem::path source_;
+    unsigned limit_;
+    std::string display_name_;
+    metadb_handle_list handles_;
+    std::string error_;
+};
+
 void start_selection_index(metadb_handle_list_cref tracks);
 
 class SonicCommand : public contextmenu_item_simple {
-    enum Command { similar, journey, discovery, rocchio, index_selection, edit_filter };
+    enum Command { similar, journey, discovery, rocchio, albums, index_selection, edit_filter };
 
 public:
     GUID get_parent() override { return group_id; }
-    unsigned get_num_items() override { return 6; }
+    unsigned get_num_items() override { return 7; }
     GUID get_item_guid(unsigned index) override {
         switch (index) {
             case journey: return journey_action_id;
             case discovery: return discovery_action_id;
             case rocchio: return rocchio_action_id;
+            case albums: return albums_action_id;
             case index_selection: return selection_index_action_id;
             case edit_filter: return similarity_filter_action_id;
             default: return action_id;
@@ -820,6 +883,7 @@ public:
             case journey: out = "Create sonic journey"; break;
             case discovery: out = "Discover similar tracks"; break;
             case rocchio: out = "More like this, less like that…"; break;
+            case albums: out = "Albums like this one"; break;
             case index_selection: out = "Index current selection"; break;
             case edit_filter: out = "Similarity filter…"; break;
             default: out = "Find 20 similar tracks"; break;
@@ -830,6 +894,7 @@ public:
             case journey: out = "Arrange the selected tracks and connect them using the Foo Sonic MERT index."; break;
             case discovery: out = "Find similar tracks with more variety across artists and albums."; break;
             case rocchio: out = "Choose selected tracks to seek or avoid, then find tracks matching their combined sound or each individual liked sound."; break;
+            case albums: out = "Find albums whose combined sound is similar to the selected track."; break;
             case index_selection: out = "Add selected files to the Foo Sonic MERT index and reuse unchanged entries."; break;
             case edit_filter: out = "Limit both Foo Sonic MERT similarity searches with a foobar2000 Media Library query."; break;
             default: out = "Find similar tracks in the Foo Sonic MERT index and open them in a new playlist. With several tracks selected, matches their combined sound."; break;
@@ -891,6 +956,15 @@ public:
             request.database = std::move(config.index);
             request.device = configured_device();
             settings.device = request.device;
+            if (index == albums) {
+                auto [path, display] = selected_track(tracks[0], title);
+                auto callback = fb2k::service_new<LibraryDiscoverySearch>(
+                    std::move(request), sonic::LibraryDiscoveryMode::albums, std::move(path),
+                    static_cast<unsigned>(neighbor_count.get()), "Albums like " + display);
+                start_task(callback, threaded_process::flag_show_progress,
+                           "Foo Sonic MERT - Finding similar albums");
+                return;
+            }
             if (is_journey) {
                 std::vector<sonic::JourneyEntry> entries;
                 entries.reserve(tracks.get_count());
@@ -1009,6 +1083,7 @@ private:
     static bool valid_selection(unsigned index, metadb_handle_list_cref tracks) {
         if (index == index_selection) return tracks.get_count() > 0;
         if (index == edit_filter) return tracks.get_count() == 1;
+        if (index == albums && tracks.get_count() != 1) return false;
         if (tracks.get_count() == 0) return false;
         if (index == journey && tracks.get_count() < 2) return false;
         for (t_size i = 0; i < tracks.get_count(); ++i) {
@@ -1341,14 +1416,30 @@ void open_index_status(const Configuration& config) {
 class IndexCommand : public mainmenu_commands {
 public:
     GUID get_parent() override { return library_group_id; }
-    t_uint32 get_command_count() override { return 2; }
-    GUID get_command(t_uint32 index) override { return index == 0 ? index_action_id : index_status_action_id; }
+    t_uint32 get_command_count() override { return 4; }
+    GUID get_command(t_uint32 index) override {
+        switch (index) {
+            case 0: return index_action_id;
+            case 1: return index_status_action_id;
+            case 2: return library_clusters_action_id;
+            default: return library_strange_action_id;
+        }
+    }
     void get_name(t_uint32 index, pfc::string_base& out) override {
-        out = index == 0 ? "Index new or changed tracks" : "Index status";
+        switch (index) {
+            case 0: out = "Index new or changed tracks"; break;
+            case 1: out = "Index status"; break;
+            case 2: out = "One from each sound cluster"; break;
+            default: out = "Strangest tracks"; break;
+        }
     }
     bool get_description(t_uint32 index, pfc::string_base& out) override {
-        out = index == 0 ? "Update the existing Foo Sonic MERT index using the foobar2000 media library."
-            : "View index coverage, create a playlist of unindexed tracks, backfill journey boundaries, retry failed files or clean up old paths.";
+        switch (index) {
+            case 0: out = "Update the existing Foo Sonic MERT index using the foobar2000 media library."; break;
+            case 1: out = "View index coverage, create a playlist of unindexed tracks, backfill journey boundaries, retry failed files or clean up old paths."; break;
+            case 2: out = "Create a playlist with one representative track from each sound cluster using the configured Similar tracks per search count."; break;
+            default: out = "Create a playlist of the least typical tracks in the library using the configured Similar tracks per search count."; break;
+        }
         return true;
     }
     bool get_display(t_uint32 index, pfc::string_base& out, t_uint32& flags) override {
@@ -1359,16 +1450,33 @@ public:
     void execute(t_uint32 index, ctx_t) override {
         if (task_active) return;
         try {
+            if (index == 0) {
+                auto callback = fb2k::service_new<IndexTracks>(configuration());
+                if (callback->empty()) {
+                    show_error("The foobar2000 media library is empty.");
+                    return;
+                }
+                start_task(callback, threaded_process::flag_show_progress, "Foo Sonic MERT - Updating the index");
+                return;
+            }
             if (index == 1) {
                 open_index_status(configuration());
                 return;
             }
-            auto callback = fb2k::service_new<IndexTracks>(configuration());
-            if (callback->empty()) {
-                show_error("The foobar2000 media library is empty.");
-                return;
-            }
-            start_task(callback, threaded_process::flag_show_progress, "Foo Sonic MERT - Updating the index");
+            auto config = configuration();
+            sonic::SearchRequest request;
+            request.root = std::move(config.root);
+            request.database = std::move(config.index);
+            request.device = configured_device();
+            const bool clusters = index == 2;
+            auto callback = fb2k::service_new<LibraryDiscoverySearch>(
+                std::move(request),
+                clusters ? sonic::LibraryDiscoveryMode::clusters : sonic::LibraryDiscoveryMode::strange,
+                std::filesystem::path{}, static_cast<unsigned>(neighbor_count.get()),
+                clusters ? "Sound clusters" : "Strangest tracks");
+            start_task(callback, threaded_process::flag_show_progress,
+                       clusters ? "Foo Sonic MERT - Picking one track from each sound cluster"
+                                : "Foo Sonic MERT - Finding strange tracks");
         } catch (const std::exception& error) {
             show_error(error.what());
         }

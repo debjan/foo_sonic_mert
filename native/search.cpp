@@ -536,6 +536,44 @@ std::optional<std::string> find_radio_next(const fs::path& root, const fs::path&
     return result.front();
 }
 
+std::vector<std::string> find_library_tracks(const SearchRequest& request,
+                                             LibraryDiscoveryMode mode,
+                                             const fs::path& source,
+                                             unsigned limit,
+                                             const std::function<void()>& guard,
+                                             const SearchProgress& report) {
+    if (limit < 1 || limit > max_neighbor_count) {
+        throw std::runtime_error("The number of library discovery results must be between 1 and 100.");
+    }
+    const auto python = backend_python(request.root, request.database);
+    if (mode == LibraryDiscoveryMode::albums) {
+        std::error_code error;
+        if (!source.is_absolute() || !is_local_audio_file(source, error)) {
+            throw std::runtime_error("The selected track is not an accessible file.");
+        }
+    }
+    BackendFiles files(L"library.m3u8");
+    const fs::path input = mode == LibraryDiscoveryMode::albums ? source : files.manifest;
+    std::vector<std::wstring> options;
+    if (mode == LibraryDiscoveryMode::clusters) options.emplace_back(L"--library-clusters");
+    else if (mode == LibraryDiscoveryMode::strange) options.emplace_back(L"--library-strange");
+    else options.emplace_back(L"--library-albums");
+    append_device_option(options, request.device);
+    if (report) options.emplace_back(L"--report-search");
+    if (limit != default_neighbor_count) {
+        options.emplace_back(L"--limit");
+        options.push_back(std::to_wstring(limit));
+    }
+    BackendLog log(files.log);
+    const auto update = [&](const std::string& line) { report_search_progress(line, report); };
+    run_backend(python, request.root, request.database, input, files, "Library discovery", [&] {
+        guard();
+        log.poll(update);
+    }, options);
+    log.poll(update, true);
+    return read_playlist(files.output, limit);
+}
+
 IndexSummary index_library(const fs::path& root, const fs::path& database, unsigned workers,
                            const WriteLibraryPaths& write_paths, const IndexProgress& progress,
                            const std::function<void()>& guard, bool create_index, const NativeDecode& decode,
